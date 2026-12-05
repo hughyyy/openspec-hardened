@@ -356,6 +356,18 @@ export function escapeEnvelopeTags(value: string): string {
 }
 
 /**
+ * Escape repository-derived text while keeping the command placeholders this
+ * module generates (`<path>`, `<spec-id>`) readable. The placeholders are
+ * literal tokens, never repo input, so they are split out before escaping.
+ */
+export function escapePreservingPlaceholders(value: string): string {
+  return value
+    .split(/(<path>|<spec-id>)/g)
+    .map((part) => (part === '<path>' || part === '<spec-id>' ? part : escapeEnvelopeTags(part)))
+    .join('');
+}
+
+/**
  * Attribute values are ids and directory names, never prose, so escaping every
  * metacharacter here costs nothing and stops a quote from closing the
  * attribute and forging siblings on the tag.
@@ -385,25 +397,21 @@ function renderEntryLines(entry: ReferenceIndexEntry): string[] {
       // The recipe's `<spec-id>` placeholder is generated and stays readable;
       // every other part (the store id) is repository-derived, so it gets the
       // same envelope escaping as the fields above.
-      const fetchLine = entry.fetch
-        .split('<spec-id>')
-        .map((part) => escapeEnvelopeTags(part))
-        .join('<spec-id>');
-      lines.push(`  Fetch: ${fetchLine}`);
+      lines.push(`  Fetch: ${escapePreservingPlaceholders(entry.fetch)}`);
     }
     // Diagnostics on a resolved entry (e.g. truncation) render message
     // AND fix — an orphan fix line would hide that the list is partial.
     for (const diagnostic of entry.status) {
       lines.push(`  Note: ${escapeEnvelopeTags(diagnostic.message)}`);
       if (diagnostic.fix) {
-        lines.push(`  Fix: ${escapeEnvelopeTags(diagnostic.fix)}`);
+        lines.push(`  Fix: ${escapePreservingPlaceholders(diagnostic.fix)}`);
       }
     }
   } else {
     for (const diagnostic of entry.status) {
       lines.push(`Store ${storeId}: ${escapeEnvelopeTags(diagnostic.message)}`);
       if (diagnostic.fix) {
-        lines.push(`  Fix: ${escapeEnvelopeTags(diagnostic.fix)}`);
+        lines.push(`  Fix: ${escapePreservingPlaceholders(diagnostic.fix)}`);
       }
     }
   }

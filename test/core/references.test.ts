@@ -377,7 +377,7 @@ describe('reference index assembly', () => {
     expect(block).not.toContain('  - bare:');
     expect(block).toContain('Fetch: openspec show <spec-id> --type spec --store team-context');
     expect(block).toContain("Store missing-context: Referenced store 'missing-context' is not registered on this machine.");
-    expect(block).toContain('Fix: Get a checkout from a teammate and run: openspec store register &lt;path&gt; --id missing-context');
+    expect(block).toContain('Fix: Get a checkout from a teammate and run: openspec store register <path> --id missing-context');
 
     expect(section).toContain('### Referenced Stores');
     expect(section).toContain('  - billing: Usage-based invoicing.');
