@@ -53,12 +53,30 @@ Verification at integration: `check:pins` passes; harness 32/32; all edited TS s
 net-gates smoke 16/16 (offline parsing, passive disabled, explicit blocked offline, feedback URL);
 untrusted smoke 9/9 (wrapper, warning, forged close escaped). Full Vitest still deferred.
 
-## Wave 2 — dispatched
+## Wave 2 — settled
 
 | Stream | Tier | Pane | Scope | Report |
 |---|---|---|---|---|
 | `docs-align` | 0731 | `wPQ:p1` | SECURITY/cli/env/help/customize/stores, OPTIONS/README statuses, template labels | `STREAM-docs-align.md` |
-| `skills-guard` | 0731 | `wPR:p1` | Vitest invariant: `telemetry:false` + local source + no fetch | `STREAM-skills-guard.md` |
+| `skills-guard` | 0731 | `wPR:p1` | call-site invariant test (mocks `skills`): `telemetry:false` + local source + no fetch; the dependency audit is the evidence for the library itself | `STREAM-skills-guard.md` |
+
+Wave 2 settled and committed as `490e4fad`. `docs-align` also corrected the SECURITY subprocess
+inventory during integration.
+
+## Wave 3 — independent review
+
+| Stream | Tier | Pane | Scope |
+|---|---|---|---|
+| `harden-review` | 1017 / max | `wPS:p1` | read-only review of `11e4065c..HEAD`; output `REVIEW-wave1.md` |
+
+Verdict: **ship with fixes** (`REVIEW-wave1.md` — 2 blockers, 6 should-fix; the core egress claims hold).
+
+## Wave 4 — review fixes (dispatched)
+
+| Stream | Tier | Scope | Report |
+|---|---|---|---|
+| `review-fixes` | 1017 / max | devcontainer feature `version` keys, importer-aware pin guard, per-kind untrusted warnings, envelope-tag escaping of entry fields | `STREAM-review-fixes.md` |
+| `docs-skills-followup` | 0731 | committed-skills parity with generated templates, per-kind docs warnings, OS-007 / package-identity statuses | `STREAM-docs-followup.md` |
 
 ## Verification gate
 

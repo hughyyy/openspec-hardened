@@ -273,7 +273,8 @@ export function printInstructionsText(instructions: ArtifactInstructions, isBloc
           '<!-- This is background information for you. Do NOT include this in your output. -->',
           escapeEnvelopeTags(context),
           '</project_context>',
-        ].join('\n')
+        ].join('\n'),
+        'context'
       )
     );
     console.log();
@@ -297,7 +298,7 @@ export function printInstructionsText(instructions: ArtifactInstructions, isBloc
       ruleLines.push(`- ${escapeEnvelopeTags(sanitizeInline(rule, Infinity))}`);
     }
     ruleLines.push('</rules>');
-    console.log(untrustedBlock(CONFIG_SOURCE, ruleLines.join('\n')));
+    console.log(untrustedBlock(CONFIG_SOURCE, ruleLines.join('\n'), 'rules'));
     console.log();
   }
 
@@ -353,7 +354,8 @@ export function printInstructionsText(instructions: ArtifactInstructions, isBloc
         // closing tags are neutralized.
         escapeEnvelopeTags(template.trim()),
         '</template>',
-      ].join('\n')
+      ].join('\n'),
+      'template'
     )
   );
   console.log();
@@ -998,7 +1000,7 @@ function printLifecycleText(fields: OperationLifecycleFields): void {
     }
   }
   if (actionLines.length > 0) {
-    console.log(untrustedBlock(CONFIG_SOURCE, actionLines.join('\n')));
+    console.log(untrustedBlock(CONFIG_SOURCE, actionLines.join('\n'), 'rules'));
   }
   console.log();
   console.log(fields.lifecycle.handling);
@@ -1014,7 +1016,7 @@ function printOperationInputsText(inputs: {
     // The envelope is the boundary. Headings inside the body are still not
     // escaped: escaping a leading `#` would also fire inside fenced code
     // (`# install deps`), and the wrapper already scopes the text as data.
-    console.log(untrustedBlock(CONFIG_SOURCE, escapeEnvelopeTags(inputs.context)));
+    console.log(untrustedBlock(CONFIG_SOURCE, escapeEnvelopeTags(inputs.context), 'context'));
     console.log();
   }
 
@@ -1023,7 +1025,7 @@ function printOperationInputsText(inputs: {
     const guidanceLines = inputs.operationGuidance.map(
       (guidance) => `- ${escapeEnvelopeTags(sanitizeInline(guidance, Infinity))}`
     );
-    console.log(untrustedBlock(CONFIG_SOURCE, guidanceLines.join('\n')));
+    console.log(untrustedBlock(CONFIG_SOURCE, guidanceLines.join('\n'), 'rules'));
     console.log();
   }
 
