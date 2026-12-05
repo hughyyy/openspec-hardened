@@ -3,7 +3,10 @@ import { CodeBlock, Pre } from 'fumadocs-ui/components/codeblock';
 
 export function Mermaid({ chart }: { chart: string }) {
   try {
-    // beautiful-mermaid injects remote font imports; the site already provides Inter.
+    // Defensive strip: beautiful-mermaid's upstream emitter injects a
+    // fonts.googleapis.com @import into the SVG. The site no longer relies on
+    // Google Fonts, so this only guards against the emitter, never supplies
+    // the site's font.
     const svg = renderMermaidSVG(chart, {
       bg: 'var(--color-fd-background)',
       fg: 'var(--color-fd-foreground)',

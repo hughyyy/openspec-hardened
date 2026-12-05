@@ -1,1 +1,5 @@
--P ubuntu-latest=catthehacker/ubuntu:act-latest
+# OS-012: digest-pinned so the runner image cannot drift between runs.
+# From the act-latest tag's OCI index (amd64 + arm64):
+#   podman manifest inspect ghcr.io/catthehacker/ubuntu:act-latest
+#   -> Docker-Content-Digest sha256:56b783ee801cafa8461172f811f43e42bd284151c16338b3f13d1ea889ba8277
+-P ubuntu-latest=catthehacker/ubuntu@sha256:56b783ee801cafa8461172f811f43e42bd284151c16338b3f13d1ea889ba8277
