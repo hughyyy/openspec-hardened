@@ -10,11 +10,11 @@ When enabled, the CLI sends the command name, its own version, and a random loca
 
 ## DO_NOT_TRACK
 
-Set to any value other than an explicit off-value (`0`, `false`, `no`, `off`, or empty) to disable telemetry, regardless of `OPENSPEC_TELEMETRY` or the config file. This is the cross-tool standard, so it also suppresses the update check.
+Set to any value other than an explicit off-value (`0`, `false`, `no`, `off`, or empty) to disable telemetry, regardless of `OPENSPEC_TELEMETRY` or the config file. This is the cross-tool standard, so it also suppresses telemetry even when you opt in. It does **not** gate an explicit `openspec version --check`.
 
 ## OPENSPEC_NO_UPDATE_CHECK
 
-Set to any value to stop `openspec update` from asking the npm registry whether a newer CLI exists. Useful on air-gapped hosts; `DO_NOT_TRACK` and CI do the same.
+Set to any value to block all version checks, including an explicit `openspec version --check` (there are no passive checks left to skip). Useful on air-gapped hosts; `OPENSPEC_OFFLINE` is the broader master switch that also blocks it.
 
 ## OPENSPEC_OFFLINE
 

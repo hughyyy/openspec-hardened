@@ -145,5 +145,3 @@ On Windows (PowerShell):
 $env:OPENSPEC_VERSION = 'v1.17.0'
 irm https://openspec.dev/cli/install.ps1 | iex
 ```
-
-When `openspec update` offers to upgrade the CLI, decline. To stop the offer, set `OPENSPEC_NO_UPDATE_CHECK=1`.

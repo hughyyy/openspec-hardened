@@ -18,10 +18,14 @@ installer provenance is in [install-script-provenance.md](install-script-provena
 | CLI help | `openspec install` says it never downloads | `src/cli/index.ts` |
 | Tests | Telemetry expectations flipped to opt-in; installer tests target the local-only API; new unit tests for `checkLocalSource`, `localAssetsDir`, `installerScriptPath` | `test/telemetry/index.test.ts`, `test/core/global-config.unparseable.test.ts`, `test/commands/install-standalone.test.ts`, `test/cli-e2e/startup-modules.test.ts` |
 
-Deliberately **not** changed yet: the default-on npm version check (OS-003), floating runtime
-ranges (OS-004), `skills`/`nostics`/`tar` (OS-005/006), prompt-injection markers (OS-007),
-self-upgrade execution (OS-009), `gh` feedback (OS-010), docs fonts (OS-013). See OPTIONS.md for the
-tradeoffs and suggested commit order.
+Wave 1 (streams 1–5) added the network gates, exact runtime pins, untrusted-content markers, and
+site hardening described below. Where a finding was resolved rather than changed, the decision and
+evidence are in [OPTIONS.md](OPTIONS.md) and the per-stream reports.
+
+Deliberately **kept or still open**: `skills`/`nostics` (kept after audit, OS-005), the downstream
+`tar` range (accepted residual, OS-006), `--json` and task-list instruction paths (unwrapped, OS-007),
+the SBOM step (`pnpm 10.34.5` has no `sbom` command, OS-017), and the proposed `OPENSPEC_OFFLINE`
+master-switch hardening in `install-standalone`. See OPTIONS.md for the tradeoffs.
 
 ## What was verified
 
@@ -64,7 +68,21 @@ OPENSPEC_DOWNLOAD_URL=/path/to/release-files openspec install
 ## Usage notes
 
 - Telemetry is off. To enable: `OPENSPEC_TELEMETRY=1` or `openspec config set telemetry.enabled true`.
-- `openspec update` still performs the upstream npm version check (OS-003, next commit). Set
-  `OPENSPEC_NO_UPDATE_CHECK=1` on air-gapped hosts in the meantime.
+- There are no passive update checks: plain `openspec version` and `openspec update` never contact the
+  registry. Only `openspec version --check` requests it; `OPENSPEC_OFFLINE=1` (master switch) or
+  `OPENSPEC_NO_UPDATE_CHECK=1` blocks even that.
 - `openspec install` requires local release files; the upstream `curl | sh` flow is gone from the
   primary docs.
+
+## Wave-2 items (next)
+
+- **Docs alignment** — this stream (06): SECURITY, README, docs-lab cli/config/help/customize/stores,
+  workflow-template copy notices brought in line with the hardened behavior.
+- **Skills invariant test** — the OS-005 decision is static; add the dynamic zero-network probe
+  (`test/core/skills-telemetry.test.ts`) from `skills-nostics-report.md` so the "keep `skills`" call
+  stays honest.
+- **Independent review** — an outside pass over `feedback`, `version-check`, and the instruction
+  renderers before release; the per-stream smoke harnesses are not a full Vitest/build run.
+- **Package rename decision** — pick `@your-org/openspec-hardened` vs. keeping `@fission-ai/openspec`;
+  renames also change the version-check `PACKAGE_NAME` and the `feedback` URL host.
+- **SBOM** — needs a `packageManager` upgrade (pnpm ≥ a build with `pnpm sbom`); see OS-017.

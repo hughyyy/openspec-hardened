@@ -33,13 +33,38 @@ Dispatch prompts: `HARDENING/prompts/01…05-*.md`.
 4. Apply doc deltas the workers report (README/SECURITY/OPTIONS), keeping one writer.
 5. Commit per stream with a scoped message; record the SHA here.
 6. Independent review pass (separate reviewer session) before calling wave 1 done.
-7. Wave 2: implement the `skills`/`nostics`/`tar` replacement from the research report; add SBOM if
-   `pnpm sbom` is viable; legacy-docs cleanup decision.
+7. Wave 2: **keep `skills`** (research verdict: telemetry gated off, `detectAgents` never tracks,
+   local source makes install inert, `tar.x` unreachable); guard the call-site invariants with a
+   test. SBOM is blocked on pnpm 10.34.5 having no `sbom` command. Legacy-docs cleanup decision
+   remains open.
+
+## Wave 1 — settled 2026-12-05 ~03:13 UTC, committed
+
+| Commit | Stream | Contents |
+|---|---|---|
+| `35249184` | offline | `OPENSPEC_OFFLINE` helper, telemetry wiring, master-switch docs |
+| `f66ebccf` | net-gates | passive checks off, self-upgrade and `gh` removed, tests rewritten |
+| `318a45b9` | deps-pins | exact pins, `check:pins`, lockfile importer aligned, CI job |
+| `aa4a0f7a` | untrusted | `<untrusted_repo_content>` at context/rules/template/stores/lifecycle |
+| `638a487d` | site-infra | font self-host, image digests, listener regression test |
+| `6a3eecc8` | skills-research | keep `skills`; evidence report |
+
+Verification at integration: `check:pins` passes; harness 32/32; all edited TS strips/checks;
+net-gates smoke 16/16 (offline parsing, passive disabled, explicit blocked offline, feedback URL);
+untrusted smoke 9/9 (wrapper, warning, forged close escaped). Full Vitest still deferred.
+
+## Wave 2 — dispatched
+
+| Stream | Tier | Pane | Scope | Report |
+|---|---|---|---|---|
+| `docs-align` | 0731 | `wPQ:p1` | SECURITY/cli/env/help/customize/stores, OPTIONS/README statuses, template labels | `STREAM-docs-align.md` |
+| `skills-guard` | 0731 | `wPR:p1` | Vitest invariant: `telemetry:false` + local source + no fetch | `STREAM-skills-guard.md` |
 
 ## Verification gate
 
 ```sh
 sh HARDENING/verify/run.sh          # telemetry, installer API/e2e, shell installer
+node scripts/check-runtime-pins.mjs
 node --check <each edited .ts>
 git status --short                   # only intended paths
 ```
