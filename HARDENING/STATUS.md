@@ -71,12 +71,27 @@ inventory during integration.
 
 Verdict: **ship with fixes** (`REVIEW-wave1.md` — 2 blockers, 6 should-fix; the core egress claims hold).
 
-## Wave 4 — review fixes (dispatched)
+## Wave 4 — review fixes (settled)
 
 | Stream | Tier | Scope | Report |
 |---|---|---|---|
 | `review-fixes` | 1017 / max | devcontainer feature `version` keys, importer-aware pin guard, per-kind untrusted warnings, envelope-tag escaping of entry fields | `STREAM-review-fixes.md` |
 | `docs-skills-followup` | 0731 | committed-skills parity with generated templates, per-kind docs warnings, OS-007 / package-identity statuses | `STREAM-docs-followup.md` |
+
+Committed as `a5b3fb84`; P3 placeholder regression fixed in `257e5179`.
+
+Focused re-review verdict: **ship**, no blockers. Confirmed by execution: pins guard catches
+importer specifier/version mutations and structural variants; renderer keeps one wrapper and
+escapes repo fields while preserving `<spec-id>`/`<path>`; devcontainer has no feature `version`
+keys; all call sites use the right warning kind. Residual: `--json` instructions stay raw
+(OS-007 text-only), package identity is a publish blocker, lifecycle `auto` ungated, downstream
+`tar` range accepted, SBOM blocked on pnpm 10.34.5.
+
+## Final state
+
+Branch `hardened`, HEAD `257e5179`, clean tree. Verification at close: harness 32/32,
+`check:pins` 0, pin mutation 1, untrusted smoke 9/9, all edited TS type-strip/parse. Full Vitest,
+build, and devcontainer/act runs remain deferred to a release environment.
 
 ## Verification gate
 
