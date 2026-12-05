@@ -16,6 +16,10 @@ Set to any value other than an explicit off-value (`0`, `false`, `no`, `off`, or
 
 Set to any value to stop `openspec update` from asking the npm registry whether a newer CLI exists. Useful on air-gapped hosts; `DO_NOT_TRACK` and CI do the same.
 
+## OPENSPEC_OFFLINE
+
+Set to `1` (or any value except `0`, `false`, `no`, `off`, or empty) to disable every outbound path: telemetry, update checks, and any future network feature. It is the master switch, so an opt-in elsewhere does not override it.
+
 ## XDG_CONFIG_HOME and XDG_DATA_HOME
 
 ## OPENSPEC_SKILLS_SCOPE

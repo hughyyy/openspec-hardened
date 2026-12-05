@@ -30,6 +30,7 @@ function env(vars) {
   delete process.env.OPENSPEC_TELEMETRY;
   delete process.env.DO_NOT_TRACK;
   delete process.env.CI;
+  delete process.env.OPENSPEC_OFFLINE;
   Object.assign(process.env, vars);
 }
 function config(value) {
@@ -54,6 +55,10 @@ env({ OPENSPEC_TELEMETRY: '1', CI: '1' });
 check('CI wins over opt-in', isTelemetryEnabled(), false);
 env({ OPENSPEC_TELEMETRY: '1', CI: 'false' });
 check('CI=false allows opt-in', isTelemetryEnabled(), true);
+env({ OPENSPEC_TELEMETRY: '1', OPENSPEC_OFFLINE: '1' });
+check('OPENSPEC_OFFLINE=1 wins over opt-in', isTelemetryEnabled(), false);
+env({ OPENSPEC_TELEMETRY: '1', OPENSPEC_OFFLINE: '0' });
+check('OPENSPEC_OFFLINE=0 allows opt-in', isTelemetryEnabled(), true);
 
 env({});
 config({ telemetry: { enabled: true } });

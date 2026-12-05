@@ -21,6 +21,7 @@
  */
 import { randomUUID } from 'crypto';
 import { getGlobalConfig } from '../core/global-config.js';
+import { isOffline } from '../core/offline.js';
 import { isCiEnvironment } from '../utils/ci.js';
 import { getTelemetryConfig, updateTelemetryConfig } from './config.js';
 import { isTelemetryExplicitlyEnabled, isTelemetryOptedOutByEnv } from './opt-out.js';
@@ -78,6 +79,11 @@ async function safeTelemetryFetch(url: string, options: RequestInit): Promise<Re
  * sync getGlobalConfig() rather than async getTelemetryConfig().
  */
 export function isTelemetryEnabled(): boolean {
+  // Master switch: no outbound path, whatever the feature settings say.
+  if (isOffline()) {
+    return false;
+  }
+
   // Explicit opt-out, and the DO_NOT_TRACK standard. Both are read
   // tolerantly (see opt-out.ts), and both win over any opt-in.
   if (isTelemetryOptedOutByEnv()) {

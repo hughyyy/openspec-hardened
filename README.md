@@ -236,6 +236,9 @@ When enabled, only command names and version are collected. No arguments, paths,
 - `openspec config set telemetry.enabled false`
 - `export OPENSPEC_TELEMETRY=0` or `export DO_NOT_TRACK=1`
 
+**Master switch:** `OPENSPEC_OFFLINE=1` disables every network path — telemetry, update checks —
+regardless of the settings above.
+
 </details>
 
 <details>
