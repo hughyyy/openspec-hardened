@@ -117,19 +117,19 @@ Solo, OpenSpec keeps you and your AI honest on a single repo. On a team, the har
 
 ## Quick Start
 
-Install OpenSpec. On macOS or Linux, in your terminal:
+This hardened build is **local-first**: it never downloads an installer. Build it from this checkout and link it onto your `PATH` (Node.js 22.20.0 or higher):
 
 ```bash
-curl -fsSL https://openspec.dev/cli/install.sh | sh
+pnpm install --frozen-lockfile
+pnpm build
+npm link
 ```
 
-On Windows, in PowerShell:
+For a standalone binary, pre-stage the release files and install from that directory — `openspec install` runs the installer shipped in this package and reads only local files:
 
-```powershell
-irm https://openspec.dev/cli/install.ps1 | iex
+```bash
+OPENSPEC_DOWNLOAD_URL=/path/to/release-files openspec install
 ```
-
-Prefer a package manager? `npm install -g @fission-ai/openspec@latest` (needs Node.js 22.20.0 or higher) or the official [Homebrew formula](https://formulae.brew.sh/formula/openspec), `brew install openspec`.
 
 Then navigate to your project directory and initialize:
 
@@ -224,13 +224,17 @@ Every change starts as an issue. We discuss it there, and if we agree to pursue 
 <details>
 <summary><strong>Telemetry</strong></summary>
 
-OpenSpec collects anonymous usage stats.
+OpenSpec telemetry is **off by default**. Nothing is sent unless you opt in.
 
-We collect only command names and version to understand usage patterns. No arguments, paths, content, or PII. Automatically disabled in CI.
+When enabled, only command names and version are collected. No arguments, paths, content, or PII. It is always disabled in CI.
 
-**Opt-out (any one is enough):**
-- `openspec config set telemetry.enabled false` (global config; unset means on)
-- `export OPENSPEC_TELEMETRY=0` or `export DO_NOT_TRACK=1` (env overrides config)
+**Opt in (either one):**
+- `openspec config set telemetry.enabled true` (global config)
+- `export OPENSPEC_TELEMETRY=1`
+
+**Opt out / override (any one is enough, and wins over an opt-in):**
+- `openspec config set telemetry.enabled false`
+- `export OPENSPEC_TELEMETRY=0` or `export DO_NOT_TRACK=1`
 
 </details>
 

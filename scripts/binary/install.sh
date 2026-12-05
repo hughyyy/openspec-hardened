@@ -8,6 +8,8 @@
 # OPENSPEC_INSTALL_NAME file name to install as (default: openspec)
 # OPENSPEC_RELEASES_URL releases page to install from (default: GitHub's; mirrors, testing)
 # OPENSPEC_DOWNLOAD_URL one folder holding the release files (mirrors, testing)
+# OPENSPEC_LOCAL_ONLY  when 1, require OPENSPEC_DOWNLOAD_URL to be a local
+#                       directory and refuse every network fetch (this build)
 set -eu
 
 fail() { echo "openspec install: $*" >&2; exit 1; }
@@ -67,11 +69,29 @@ main() {
 
   version="${OPENSPEC_VERSION:-latest}"
   case "$version" in latest | v*) ;; *) version="v$version" ;; esac
+
+  local_only="${OPENSPEC_LOCAL_ONLY:-0}"
+  local_base=""
+  if [ "$local_only" = 1 ]; then
+    [ -n "${OPENSPEC_DOWNLOAD_URL:-}" ] ||
+      fail "local-only install needs OPENSPEC_DOWNLOAD_URL (a directory of release files)"
+    local_base=$OPENSPEC_DOWNLOAD_URL
+    case "$local_base" in
+      file://*) local_base=${local_base#file://} ;;
+    esac
+    case "$local_base" in
+      *://*) fail "local-only install needs a filesystem path, not a URL: $OPENSPEC_DOWNLOAD_URL" ;;
+    esac
+    [ -d "$local_base" ] || fail "not a directory: $local_base"
+  fi
+
   releases="${OPENSPEC_RELEASES_URL:-https://github.com/Fission-AI/OpenSpec/releases}"
   releases=${releases%/}
-  check_source OPENSPEC_RELEASES_URL "$releases"
-  if [ -n "${OPENSPEC_DOWNLOAD_URL:-}" ]; then
-    check_source OPENSPEC_DOWNLOAD_URL "$OPENSPEC_DOWNLOAD_URL"
+  if [ "$local_only" != 1 ]; then
+    check_source OPENSPEC_RELEASES_URL "$releases"
+    if [ -n "${OPENSPEC_DOWNLOAD_URL:-}" ]; then
+      check_source OPENSPEC_DOWNLOAD_URL "$OPENSPEC_DOWNLOAD_URL"
+    fi
   fi
   if [ -n "${OPENSPEC_INSTALL_DIR:-}" ]; then
     dir="$OPENSPEC_INSTALL_DIR"
@@ -90,6 +110,10 @@ main() {
   tmp=$(mktemp -d "$dir/.openspec-install.XXXXXX") || fail "cannot write to $dir"
   trap 'rm -rf "$tmp"' EXIT
   download() {
+    if [ "$local_only" = 1 ]; then
+      cp "$1" "$2" || fail "could not copy $1"
+      return 0
+    fi
     if command -v curl >/dev/null 2>&1; then
       curl -fsSL --retry 3 -o "$2" "$1"
     elif command -v wget >/dev/null 2>&1; then
@@ -99,6 +123,10 @@ main() {
     fi
   }
   fetch() {
+    if [ "$local_only" = 1 ]; then
+      cat "$1" || fail "could not read $1"
+      return 0
+    fi
     if command -v curl >/dev/null 2>&1; then
       curl -fsSL --retry 3 "$1"
     elif command -v wget >/dev/null 2>&1; then
@@ -109,7 +137,9 @@ main() {
   }
 
   npm_hint="or install with npm (Node.js 22.20.0+): npm install -g @fission-ai/openspec"
-  if [ -n "${OPENSPEC_DOWNLOAD_URL:-}" ]; then
+  if [ "$local_only" = 1 ]; then
+    base=$local_base
+  elif [ -n "${OPENSPEC_DOWNLOAD_URL:-}" ]; then
     base=${OPENSPEC_DOWNLOAD_URL%/}
   elif [ "$version" != latest ]; then
     base="$releases/download/$version"
@@ -151,7 +181,7 @@ main() {
   fi
   [ -n "$expected" ] || fail "$asset is not listed in SHA256SUMS"
 
-  echo "Downloading $file ($version)..."
+  echo "Installing $file ($version)..."
   download "$base/$file" "$tmp/$file" || fail "could not download $base/$file; $npm_hint"
   if command -v sha256sum >/dev/null 2>&1; then
     actual=$(sha256sum "$tmp/$file" | awk '{ print $1 }')

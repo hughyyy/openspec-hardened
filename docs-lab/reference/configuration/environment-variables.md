@@ -2,14 +2,19 @@
 
 > Every environment variable OpenSpec reads.
 
-<!-- Skeleton: headings only. This page is the telemetry opt-out's home
-(README TODO): OPENSPEC_TELEMETRY=0, DO_NOT_TRACK=1, auto-disabled in CI, plus
-what's collected. start/installation.md's Deno section links here to explain
-its network-permission flag. XDG vars move the config/data directories. -->
-
 ## OPENSPEC_TELEMETRY
 
+Telemetry is off by default. Set `OPENSPEC_TELEMETRY=1` (`true`, `yes`, or `on` also work) to opt in. Any other value — including `0`, `false`, `off`, or an empty string — disables it. The setting is read as a hard override, so `OPENSPEC_TELEMETRY=0` wins over a config file with `telemetry.enabled: true`.
+
+When enabled, the CLI sends the command name, its own version, and a random local UUID. It does not send arguments, paths, file contents, the environment, or the hostname, and IP capture is explicitly disabled.
+
 ## DO_NOT_TRACK
+
+Set to any value other than an explicit off-value (`0`, `false`, `no`, `off`, or empty) to disable telemetry, regardless of `OPENSPEC_TELEMETRY` or the config file. This is the cross-tool standard, so it also suppresses the update check.
+
+## OPENSPEC_NO_UPDATE_CHECK
+
+Set to any value to stop `openspec update` from asking the npm registry whether a newer CLI exists. Useful on air-gapped hosts; `DO_NOT_TRACK` and CI do the same.
 
 ## XDG_CONFIG_HOME and XDG_DATA_HOME
 

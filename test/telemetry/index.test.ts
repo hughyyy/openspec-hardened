@@ -53,7 +53,15 @@ describe('telemetry/index', () => {
     vi.restoreAllMocks();
   });
 
+  /** Opt in the way the CLI documents it: an explicit env value. */
   function enableTelemetry() {
+    process.env.OPENSPEC_TELEMETRY = '1';
+    delete process.env.DO_NOT_TRACK;
+    delete process.env.CI;
+  }
+
+  /** The shipped default: no env value, no config opt-in. */
+  function clearTelemetryEnv() {
     delete process.env.OPENSPEC_TELEMETRY;
     delete process.env.DO_NOT_TRACK;
     delete process.env.CI;
@@ -138,9 +146,9 @@ describe('telemetry/index', () => {
       }
     );
 
-    it('should return true when no opt-out is set', () => {
-      enableTelemetry();
-      expect(isTelemetryEnabled()).toBe(true);
+    it('should return false when nothing opts in (off by default)', () => {
+      clearTelemetryEnv();
+      expect(isTelemetryEnabled()).toBe(false);
     });
 
     it('should prioritize OPENSPEC_TELEMETRY=0 over other settings', () => {
@@ -151,21 +159,21 @@ describe('telemetry/index', () => {
     });
 
     it('should return false when telemetry.enabled is false in global config', () => {
-      enableTelemetry();
+      clearTelemetryEnv();
       writeTelemetryConfig({ enabled: false });
 
       expect(isTelemetryEnabled()).toBe(false);
     });
 
-    it('should return true when telemetry.enabled is missing (opt-out default)', () => {
-      enableTelemetry();
+    it('should return false when telemetry.enabled is missing (opt-in default)', () => {
+      clearTelemetryEnv();
       writeTelemetryConfig({ anonymousId: 'id-only' });
 
-      expect(isTelemetryEnabled()).toBe(true);
+      expect(isTelemetryEnabled()).toBe(false);
     });
 
     it('should return true when telemetry.enabled is true', () => {
-      enableTelemetry();
+      clearTelemetryEnv();
       writeTelemetryConfig({ enabled: true });
 
       expect(isTelemetryEnabled()).toBe(true);
@@ -207,7 +215,7 @@ describe('telemetry/index', () => {
     });
 
     it('should not show notice when telemetry.enabled is false', async () => {
-      enableTelemetry();
+      clearTelemetryEnv();
       writeTelemetryConfig({ enabled: false });
 
       await maybeShowTelemetryNotice();
@@ -221,7 +229,7 @@ describe('telemetry/index', () => {
       await maybeShowTelemetryNotice();
       expect(consoleErrorSpy).toHaveBeenCalledTimes(1);
       expect(consoleErrorSpy).toHaveBeenCalledWith(
-        expect.stringContaining('OpenSpec collects anonymous usage stats')
+        expect.stringContaining('OpenSpec telemetry is enabled')
       );
 
       // noticeSeen is now persisted: a second run stays quiet.
@@ -243,7 +251,7 @@ describe('telemetry/index', () => {
       await maybeShowTelemetryNotice();
       expect(consoleErrorSpy).toHaveBeenCalledTimes(1);
       expect(consoleErrorSpy).toHaveBeenCalledWith(
-        expect.stringContaining('OpenSpec collects anonymous usage stats')
+        expect.stringContaining('OpenSpec telemetry is enabled')
       );
     });
   });
@@ -269,7 +277,7 @@ describe('telemetry/index', () => {
     });
 
     it('should send nothing when telemetry.enabled is false', async () => {
-      enableTelemetry();
+      clearTelemetryEnv();
       writeTelemetryConfig({ enabled: false, anonymousId: 'keep-me' });
 
       await trackCommand('test', '1.0.0');

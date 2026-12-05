@@ -189,18 +189,17 @@ describe('CLI startup loads only what the command needs', () => {
     workDirs.push(home);
     const configHome = path.join(home, 'config');
 
-    // These have to be DELETED, not blanked. Both opt-outs read as "set to
-    // anything that is not an explicit on-value", so `OPENSPEC_TELEMETRY: ''`
-    // and `DO_NOT_TRACK: ''` would switch telemetry OFF and the assertions
-    // below would hold on any build, passing vacuously.
+    // Telemetry is opt-in, so the test opts in explicitly and still asserts
+    // that a completion run records nothing. DO_NOT_TRACK and CI must be
+    // deleted, not blanked: any value but an explicit off-value would win.
     const env = {
       ...process.env,
       HOME: home,
       USERPROFILE: home,
       XDG_CONFIG_HOME: configHome,
       XDG_DATA_HOME: path.join(home, 'data'),
+      OPENSPEC_TELEMETRY: '1',
     };
-    delete env.OPENSPEC_TELEMETRY;
     delete env.DO_NOT_TRACK;
     delete env.CI;
 

@@ -2,10 +2,12 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {
   installStandalone,
-  checkSource,
-  installerBase,
+  checkLocalSource,
+  installerScriptPath,
+  localAssetsDir,
   removeCommandFor,
   resolveInstallTarget,
 } from '../../src/commands/install-standalone.js';
@@ -102,38 +104,60 @@ describe('openspec install', () => {
     });
   });
 
-  describe('installerBase', () => {
-    it('takes the installer from main, which always has it, unless a mirror is set', () => {
-      expect(installerBase({})).toBe('https://raw.githubusercontent.com/Fission-AI/OpenSpec/main/scripts/binary');
-      expect(installerBase({ OPENSPEC_DOWNLOAD_URL: 'http://127.0.0.1:8765/' })).toBe('http://127.0.0.1:8765');
-    });
-
-    it('checks OPENSPEC_RELEASES_URL too, though the installer is what reads it', () => {
-      expect(() => installerBase({ OPENSPEC_RELEASES_URL: 'http://localhost:80@evil.example/' })).toThrow(
-        'OPENSPEC_RELEASES_URL must use https'
-      );
+  describe('installerScriptPath', () => {
+    it('points at the installer shipped inside the package', () => {
+      expect(installerScriptPath('linux')).toMatch(/scripts[\\/]binary[\\/]install\.sh$/);
+      expect(installerScriptPath('win32')).toMatch(/scripts[\\/]binary[\\/]install\.ps1$/);
+      expect(fs.existsSync(installerScriptPath('linux'))).toBe(true);
+      expect(fs.existsSync(installerScriptPath('win32'))).toBe(true);
     });
   });
 
-  describe('checkSource', () => {
-    it('accepts https anywhere, and plain http only to this machine', () => {
-      expect(checkSource('X', 'https://mirror.example.com/openspec/')).toBe('https://mirror.example.com/openspec');
-      expect(checkSource('X', 'http://127.0.0.1:8765')).toBe('http://127.0.0.1:8765');
-      expect(checkSource('X', 'http://localhost:9/x')).toBe('http://localhost:9/x');
-      expect(checkSource('X', 'http://[::1]:8/x')).toBe('http://[::1]:8/x');
+  describe('checkLocalSource', () => {
+    let root: string;
+    beforeEach(() => {
+      root = fs.mkdtempSync(path.join(os.tmpdir(), 'openspec-assets-'));
+    });
+    afterEach(() => {
+      fs.rmSync(root, { recursive: true, force: true });
+    });
+
+    it('accepts a local directory, as a plain path or a file:// URL', () => {
+      expect(checkLocalSource('X', root)).toBe(path.resolve(root));
+      expect(checkLocalSource('X', pathToFileURL(root).href)).toBe(path.resolve(root));
     });
 
     it.each([
-      'http://localhost:80@evil.example/x',
-      'http://localhost@evil.example',
-      'https://user@mirror.example.com',
-      'http://127.0.0.1.evil.example/',
-      'http://localhost.evil.example',
-      'http://mirror.example.com',
+      'https://mirror.example.com/openspec/',
+      'http://127.0.0.1:8765',
+      'http://localhost:9/x',
       'ftp://localhost/',
       'not a url',
-    ])('refuses %s', (unsafe) => {
-      expect(() => checkSource('OPENSPEC_DOWNLOAD_URL', unsafe)).toThrow('OPENSPEC_DOWNLOAD_URL');
+    ])('refuses the network source %s', (unsafe) => {
+      expect(() => checkLocalSource('OPENSPEC_DOWNLOAD_URL', unsafe)).toThrow();
+    });
+
+    it('refuses a path that does not exist, and a file', () => {
+      const missing = path.join(root, 'missing');
+      expect(() => checkLocalSource('X', missing)).toThrow('does not exist');
+      const file = path.join(root, 'SHA256SUMS');
+      fs.writeFileSync(file, '');
+      expect(() => checkLocalSource('X', file)).toThrow('must be a directory');
+    });
+  });
+
+  describe('localAssetsDir', () => {
+    it('requires OPENSPEC_DOWNLOAD_URL: this build never downloads', () => {
+      expect(() => localAssetsDir({})).toThrow('local release files');
+    });
+
+    it('returns the resolved local directory', () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openspec-assets-'));
+      try {
+        expect(localAssetsDir({ OPENSPEC_DOWNLOAD_URL: root })).toBe(path.resolve(root));
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
     });
   });
 

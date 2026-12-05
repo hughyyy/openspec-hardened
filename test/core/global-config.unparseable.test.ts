@@ -40,8 +40,8 @@ describe('an unparseable global config', () => {
     process.env.HOME = tempDir;
     process.env.USERPROFILE = tempDir;
     process.env.APPDATA = path.join(tempDir, 'appdata');
-    // Telemetry stays on at the environment level, as in a user's shell, so
-    // only the config file decides.
+    // Telemetry is off by default; the tests that need it on opt in explicitly,
+    // so a stray environment value cannot make an assertion pass vacuously.
     delete process.env.OPENSPEC_TELEMETRY;
     delete process.env.DO_NOT_TRACK;
     delete process.env.CI;
@@ -159,8 +159,15 @@ describe('an unparseable global config', () => {
       expect(isTelemetryEnabled()).toBe(false);
     });
 
-    it('is on for a valid file with no opt-out', async () => {
+    it('is off for a valid file with no opt-in (off by default)', async () => {
       fs.writeFileSync(configPath, JSON.stringify({ profile: 'core' }));
+      const { isTelemetryEnabled } = await import('../../src/telemetry/index.js');
+
+      expect(isTelemetryEnabled()).toBe(false);
+    });
+
+    it('is on for a valid file that opts in', async () => {
+      fs.writeFileSync(configPath, JSON.stringify({ telemetry: { enabled: true } }));
       const { isTelemetryEnabled } = await import('../../src/telemetry/index.js');
 
       expect(isTelemetryEnabled()).toBe(true);
@@ -182,6 +189,7 @@ describe('an unparseable global config', () => {
 
     it('still records the notice and identity in a valid file, keeping its other settings', async () => {
       fs.writeFileSync(configPath, JSON.stringify({ profile: 'custom', workflows: ['propose'] }, null, 2));
+      process.env.OPENSPEC_TELEMETRY = '1';
       const { maybeShowTelemetryNotice, trackCommand, shutdown } = await import('../../src/telemetry/index.js');
 
       await maybeShowTelemetryNotice();
@@ -196,7 +204,8 @@ describe('an unparseable global config', () => {
       expect(saved.telemetry.anonymousId).toEqual(expect.any(String));
     });
 
-    it('still creates the file on a first run', async () => {
+    it('still creates the file on a first run when telemetry is opted in', async () => {
+      process.env.OPENSPEC_TELEMETRY = '1';
       const { maybeShowTelemetryNotice, trackCommand, shutdown } = await import('../../src/telemetry/index.js');
 
       // Nothing is tracked until the notice has been shown, so a first run

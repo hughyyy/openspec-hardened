@@ -24,6 +24,12 @@ export function isTelemetryDisabledByEnv(env: NodeJS.ProcessEnv = process.env): 
   return value !== undefined && !ON_VALUES.has(value.trim().toLowerCase());
 }
 
+/** True when `OPENSPEC_TELEMETRY` is set to an explicit on-value. */
+export function isTelemetryExplicitlyEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const value = env.OPENSPEC_TELEMETRY;
+  return value !== undefined && ON_VALUES.has(value.trim().toLowerCase());
+}
+
 /** True when either opt-out signal asks us to stay off the network. */
 export function isTelemetryOptedOutByEnv(env: NodeJS.ProcessEnv = process.env): boolean {
   return isTelemetryDisabledByEnv(env) || isDoNotTrackSet(env);

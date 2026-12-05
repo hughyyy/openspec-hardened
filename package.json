@@ -34,6 +34,8 @@
     "dist",
     "bin",
     "schemas",
+    "scripts/binary/install.sh",
+    "scripts/binary/install.ps1",
     "!dist/**/*.test.js",
     "!dist/**/__tests__",
     "!dist/**/*.map"

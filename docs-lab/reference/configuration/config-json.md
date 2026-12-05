@@ -17,7 +17,7 @@ The CLI keeps its machine-level settings at `~/.config/openspec/config.json` on 
 | `defaultStore` | string | No | Machine-level fallback store for root resolution |
 | `skillsScope` | string: `global` or `project` | No | Where `openspec init` puts skills in a project that has none |
 | `openers` | map: tool id → settings | No | The tools worksets open in, and how each is launched |
-| `telemetry` | map | No | Telemetry opt-out, anonymous id, and notice-seen state |
+| `telemetry` | map | No | Telemetry opt-in, anonymous id, and notice-seen state |
 
 ### profile
 
@@ -83,7 +83,7 @@ The corresponding `code-insiders` or `code` executable must be installed and ava
 
 ### telemetry
 
-The CLI stores your anonymous id and whether the first-run notice was shown. Set `telemetry.enabled` to `false` to disable telemetry. You can also opt out with `OPENSPEC_TELEMETRY=0` or `DO_NOT_TRACK=1` in your environment.
+Telemetry is **off by default**. Set `telemetry.enabled` to `true` to opt in; the CLI then stores your anonymous id and whether the first-run notice was shown. You can also opt in with `OPENSPEC_TELEMETRY=1`. Opting out always wins: `telemetry.enabled: false`, `OPENSPEC_TELEMETRY=0`, or `DO_NOT_TRACK=1`.
 
 ## Example
 
@@ -94,6 +94,7 @@ A filled-in config.json:
   "profile": "core",
   "featureFlags": {},
   "telemetry": {
+    "enabled": true,
     "anonymousId": "5f8a2c1e-4b6d-4f9a-9c3d-7e1b2a8d4c6f",
     "noticeSeen": true
   }

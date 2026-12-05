@@ -7,6 +7,8 @@
 # $env:OPENSPEC_INSTALL_NAME file name to install as (default: openspec.exe)
 # $env:OPENSPEC_RELEASES_URL releases page to install from (default: GitHub's; mirrors, testing)
 # $env:OPENSPEC_DOWNLOAD_URL one folder holding the release files (mirrors, testing)
+# $env:OPENSPEC_LOCAL_ONLY  when 1, require OPENSPEC_DOWNLOAD_URL to be a local
+#                           directory and refuse every network fetch (this build)
 #
 # Runs in Windows PowerShell 5.1 and PowerShell 7. It throws instead of
 # calling exit, which would close the window of anyone who piped it into iex.
@@ -33,6 +35,25 @@
 
   $version = if ($env:OPENSPEC_VERSION) { $env:OPENSPEC_VERSION } else { 'latest' }
   if ($version -ne 'latest' -and -not $version.StartsWith('v')) { $version = "v$version" }
+
+  $localOnly = $env:OPENSPEC_LOCAL_ONLY -eq '1'
+  $localBase = $null
+  if ($localOnly) {
+    if (-not $env:OPENSPEC_DOWNLOAD_URL) {
+      throw 'openspec install: local-only install needs OPENSPEC_DOWNLOAD_URL (a directory of release files)'
+    }
+    if ($env:OPENSPEC_DOWNLOAD_URL -match '^file://') {
+      $localBase = ([Uri]$env:OPENSPEC_DOWNLOAD_URL).LocalPath
+    } else {
+      $localBase = $env:OPENSPEC_DOWNLOAD_URL
+    }
+    if ($localBase -match '^[A-Za-z][A-Za-z0-9+.-]*://') {
+      throw "openspec install: local-only install needs a filesystem path, not a URL: $localBase"
+    }
+    if (-not (Test-Path -LiteralPath $localBase -PathType Container)) {
+      throw "openspec install: not a directory: $localBase"
+    }
+  }
   # The binary and SHA256SUMS come from the same place, so a remote plain HTTP
   # source could swap both: only https, or http to this machine. [Uri] parses
   # the host, so http://localhost:80@evil.example/ is evil.example, not loopback.
@@ -44,8 +65,10 @@
     }
   }
   $releases = if ($env:OPENSPEC_RELEASES_URL) { $env:OPENSPEC_RELEASES_URL.TrimEnd('/') } else { 'https://github.com/Fission-AI/OpenSpec/releases' }
-  Assert-Source 'OPENSPEC_RELEASES_URL' $releases
-  if ($env:OPENSPEC_DOWNLOAD_URL) { Assert-Source 'OPENSPEC_DOWNLOAD_URL' $env:OPENSPEC_DOWNLOAD_URL }
+  if (-not $localOnly) {
+    Assert-Source 'OPENSPEC_RELEASES_URL' $releases
+    if ($env:OPENSPEC_DOWNLOAD_URL) { Assert-Source 'OPENSPEC_DOWNLOAD_URL' $env:OPENSPEC_DOWNLOAD_URL }
+  }
   $npmHint = 'Or install with npm (Node.js 22.20.0+): npm install -g @fission-ai/openspec'
   $dir = if ($env:OPENSPEC_INSTALL_DIR) { $env:OPENSPEC_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\openspec' }
   # Absolute, so the user PATH entry works from any directory.
@@ -62,7 +85,9 @@
   try {
     $exe = Join-Path $tmp $asset
     $sums = Join-Path $tmp 'SHA256SUMS'
-    if ($env:OPENSPEC_DOWNLOAD_URL) {
+    if ($localOnly) {
+      $base = $localBase.TrimEnd('/', '\')
+    } elseif ($env:OPENSPEC_DOWNLOAD_URL) {
       $base = $env:OPENSPEC_DOWNLOAD_URL.TrimEnd('/')
     } elseif ($version -ne 'latest') {
       $base = "$releases/download/$version"
@@ -90,9 +115,15 @@
     }
 
     try {
-      if (-not (Test-Path $sums)) { Invoke-WebRequest -UseBasicParsing -Uri "$base/SHA256SUMS" -OutFile $sums }
+      if (-not (Test-Path $sums)) {
+        if ($localOnly) {
+          Copy-Item -LiteralPath (Join-Path $base 'SHA256SUMS') -Destination $sums
+        } else {
+          Invoke-WebRequest -UseBasicParsing -Uri "$base/SHA256SUMS" -OutFile $sums
+        }
+      }
     } catch {
-      throw "openspec install: could not download from ${base}: $($_.Exception.Message). $npmHint"
+      throw "openspec install: could not read from ${base}: $($_.Exception.Message). $npmHint"
     }
 
     # Releases ship a .zip; v1.15.0 and earlier, the bare .exe.
@@ -105,12 +136,16 @@
     }
     if (-not $file) { throw "openspec install: $asset is not listed in SHA256SUMS" }
 
-    Write-Host "Downloading $file ($version)..."
+    Write-Host "Installing $file ($version)..."
     $download = Join-Path $tmp $file
     try {
-      Invoke-WebRequest -UseBasicParsing -Uri "$base/$file" -OutFile $download
+      if ($localOnly) {
+        Copy-Item -LiteralPath (Join-Path $base $file) -Destination $download
+      } else {
+        Invoke-WebRequest -UseBasicParsing -Uri "$base/$file" -OutFile $download
+      }
     } catch {
-      throw "openspec install: could not download from ${base}: $($_.Exception.Message). $npmHint"
+      throw "openspec install: could not read from ${base}: $($_.Exception.Message). $npmHint"
     }
     $actual = (Get-FileHash -Algorithm SHA256 -Path $download).Hash
     if ($actual -ne $expected) { throw "openspec install: checksum mismatch for $file; refusing to install" }

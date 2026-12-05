@@ -456,7 +456,7 @@ program
 
 program
   .command('install [version]')
-  .description('Install the standalone openspec, which runs without Node.js (latest release unless [version] is given)')
+  .description('Install the standalone openspec from local release files (requires OPENSPEC_DOWNLOAD_URL; never downloads)')
   .action(async (version?: string) => {
     try {
       const { installStandalone } = await import('../commands/install-standalone.js');

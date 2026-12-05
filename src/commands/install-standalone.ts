@@ -1,6 +1,8 @@
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import chalk from 'chalk';
 import { findCopiesOnPath, samePath } from '../utils/executable-path.js';
 import {
@@ -10,15 +12,13 @@ import {
 } from '../core/version-check.js';
 
 /**
- * `openspec install`: installs the standalone binary (no Node.js needed) by
- * running the same release installer the docs give users, then says how to
- * retire the package-manager copy. It never removes that copy itself: switching
- * is the user's choice, and so is when.
+ * `openspec install`: installs the standalone binary (no Node.js needed) from
+ * the installer shipped inside this package and a local directory of release
+ * files, then says how to retire the package-manager copy. It never downloads
+ * code and never removes that copy itself: switching is the user's choice, and
+ * so is when.
  */
 
-// The installers come from main, which always has them; they then pick the
-// newest release whose files are all attached (see install.sh).
-const INSTALLER_BASE = 'https://raw.githubusercontent.com/Fission-AI/OpenSpec/main/scripts/binary';
 const RELEASE_VERSION = /^v?\d{1,10}\.\d{1,10}\.\d{1,10}(?:-[0-9A-Za-z.-]{1,64})?$/;
 
 export interface InstallTarget {
@@ -71,59 +71,71 @@ export function removeCommandFor(install: CliInstallInfo): string | null {
   }
 }
 
+/** The installer shipped inside this package. */
+export function installerScriptPath(platform: NodeJS.Platform = process.platform): string {
+  const name = platform === 'win32' ? 'install.ps1' : 'install.sh';
+  return fileURLToPath(new URL(`../../scripts/binary/${name}`, import.meta.url));
+}
+
 /**
- * Checks a download source given through the environment. Release files and
- * SHA256SUMS come from the same place, so a remote plain-HTTP source could
- * swap both: only https, or http to this machine. The host is parsed, not
- * prefix-matched, and a user part (http://localhost:80@evil.example/) is
- * refused.
+ * Checks the local directory holding the release files. This build never
+ * fetches an installer or an asset: a remote source could swap both the
+ * binary and its SHA256SUMS, so URLs are refused outright and only a
+ * filesystem path (or file:// URL) is accepted.
  */
-export function checkSource(label: string, value: string): string {
-  let url: URL;
+export function checkLocalSource(label: string, value: string): string {
+  let localPath = value;
+  if (/^file:\/\//i.test(value)) {
+    try {
+      localPath = fileURLToPath(value);
+    } catch {
+      throw new Error(`${label} is not a valid file:// URL: ${value}`);
+    }
+  } else if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(value)) {
+    throw new Error(`${label} must be a local directory in this build, not a URL: ${value}`);
+  }
+
+  const resolved = path.resolve(localPath);
+  let stat: fs.Stats;
   try {
-    url = new URL(value);
+    stat = fs.statSync(resolved);
   } catch {
-    throw new Error(`${label} is not a URL: ${value}`);
+    throw new Error(`${label} does not exist: ${resolved}`);
   }
-  const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-  if (url.username || url.password || (url.protocol !== 'https:' && !(url.protocol === 'http:' && local))) {
-    throw new Error(`${label} must use https (or http to localhost): ${value}`);
+  if (!stat.isDirectory()) {
+    throw new Error(`${label} must be a directory of release files: ${resolved}`);
   }
-  return url.href.replace(/\/+$/, '');
+  return resolved;
 }
 
-/** Where the installer script comes from: OPENSPEC_DOWNLOAD_URL when set (mirrors, tests), else main. */
-export function installerBase(env: NodeJS.ProcessEnv = process.env): string {
-  if (env.OPENSPEC_RELEASES_URL) checkSource('OPENSPEC_RELEASES_URL', env.OPENSPEC_RELEASES_URL);
-  return env.OPENSPEC_DOWNLOAD_URL ? checkSource('OPENSPEC_DOWNLOAD_URL', env.OPENSPEC_DOWNLOAD_URL) : INSTALLER_BASE;
+/** The local release-assets directory this install will use. */
+export function localAssetsDir(env: NodeJS.ProcessEnv = process.env): string {
+  if (!env.OPENSPEC_DOWNLOAD_URL) {
+    throw new Error(
+      'This build installs only from local release files. Set OPENSPEC_DOWNLOAD_URL to a directory holding SHA256SUMS and the release asset, or install with your package manager.'
+    );
+  }
+  return checkLocalSource('OPENSPEC_DOWNLOAD_URL', env.OPENSPEC_DOWNLOAD_URL);
 }
-
-// Fixed scripts: the installer URL reaches them as data (an argument, or an
-// environment variable), never as part of the command text.
-const POSIX_RUNNER =
-  'f=$(mktemp) || exit 1; { curl -fsSL "$1" -o "$f" 2>/dev/null || wget -q -O "$f" "$1"; } && sh "$f"; s=$?; rm -f "$f"; exit $s';
-const WINDOWS_RUNNER = 'irm $env:OPENSPEC_INSTALLER_URL | iex';
 
 /**
- * Downloads and runs the installer with the same tools as the documented
- * one-liners (curl or wget; PowerShell's irm), so proxies and certificates
- * behave as they do for those. Saved to a file first on macOS and Linux:
- * piped straight into sh, a failed download would look like a successful run.
+ * Runs the bundled installer directly. The path is a fixed file inside the
+ * package and reaches the child as an argv element, never as shell text.
  */
-function runInstaller(scriptUrl: string, env: NodeJS.ProcessEnv): Promise<number> {
+function runInstaller(scriptPath: string, env: NodeJS.ProcessEnv): Promise<number> {
   const windows = process.platform === 'win32';
   const command = windows ? 'powershell.exe' : 'sh';
   const args = windows
-    ? ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', WINDOWS_RUNNER]
-    : ['-c', POSIX_RUNNER, 'openspec-install', scriptUrl];
-  return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
-      stdio: 'inherit',
-      env: windows ? { ...env, OPENSPEC_INSTALLER_URL: scriptUrl } : env,
-    });
-    child.on('error', reject);
-    child.on('close', (code) => resolve(code ?? 1));
+    ? ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath]
+    : [scriptPath];
+  const { promise, resolve, reject } = Promise.withResolvers<number>();
+  const child = spawn(command, args, {
+    stdio: 'inherit',
+    env,
   });
+  child.on('error', reject);
+  child.on('close', (code) => resolve(code ?? 1));
+  return promise;
 }
 
 export async function installStandalone(options: { version?: string } = {}): Promise<void> {
@@ -132,16 +144,23 @@ export async function installStandalone(options: { version?: string } = {}): Pro
     throw new Error(`Not a release version: ${version}. Use one like 1.15.0, or leave it out for the latest.`);
   }
 
-  const scriptUrl = `${installerBase()}/${process.platform === 'win32' ? 'install.ps1' : 'install.sh'}`;
+  const assetsDir = localAssetsDir();
+  const scriptPath = installerScriptPath();
+  if (!fs.existsSync(scriptPath)) {
+    throw new Error(`The bundled installer is missing: ${scriptPath}`);
+  }
+
   const target = resolveInstallTarget();
-  const exitCode = await runInstaller(scriptUrl, {
+  const exitCode = await runInstaller(scriptPath, {
     ...process.env,
+    OPENSPEC_LOCAL_ONLY: '1',
+    OPENSPEC_DOWNLOAD_URL: assetsDir,
     OPENSPEC_INSTALL_DIR: target.dir,
     OPENSPEC_INSTALL_NAME: target.name,
     ...(version && version !== 'latest' ? { OPENSPEC_VERSION: version } : {}),
   });
   if (exitCode !== 0) {
-    throw new Error(`The standalone install did not finish (installer: ${scriptUrl}).`);
+    throw new Error(`The standalone install did not finish (installer: ${scriptPath}).`);
   }
 
   const installedPath = path.join(target.dir, target.name);

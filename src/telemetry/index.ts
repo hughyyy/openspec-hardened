@@ -2,11 +2,11 @@
  * Telemetry module for anonymous usage analytics.
  *
  * Privacy-first design:
+ * - **Off by default.** Nothing is sent unless the user opts in with
+ *   OPENSPEC_TELEMETRY=1 or `openspec config set telemetry.enabled true`
  * - Only tracks command name and version
  * - No arguments, file paths, or content
- * - Opt-out via OPENSPEC_TELEMETRY=0, DO_NOT_TRACK=1, or
- *   `openspec config set telemetry.enabled false`
- * - Auto-disabled in CI environments
+ * - Opt-out always wins: OPENSPEC_TELEMETRY=0, DO_NOT_TRACK=1, or CI
  * - Anonymous ID is a random UUID with no relation to the user
  *
  * Events are sent with a plain fetch to PostHog's stable public `/batch/`
@@ -20,10 +20,10 @@
  * versions and broke installs (#1390).
  */
 import { randomUUID } from 'crypto';
-import { getGlobalConfig, isGlobalConfigUnreadable } from '../core/global-config.js';
+import { getGlobalConfig } from '../core/global-config.js';
 import { isCiEnvironment } from '../utils/ci.js';
 import { getTelemetryConfig, updateTelemetryConfig } from './config.js';
-import { isTelemetryOptedOutByEnv } from './opt-out.js';
+import { isTelemetryExplicitlyEnabled, isTelemetryOptedOutByEnv } from './opt-out.js';
 
 // PostHog API key - public key for client-side analytics
 // This is safe to embed as it only allows sending events, not reading data
@@ -64,21 +64,22 @@ async function safeTelemetryFetch(url: string, options: RequestInit): Promise<Re
 /**
  * Check if telemetry is enabled.
  *
+ * **Opt-in.** Unset configuration means off.
+ *
  * Precedence (first match wins):
  * 1. OPENSPEC_TELEMETRY set to anything but an on-value (1/true/yes/on) → disabled
  * 2. DO_NOT_TRACK set to anything but an off-value (0/false/no/off) → disabled
  * 3. CI set to a truthy/on value → disabled (same rule as version-check)
- * 4. global config telemetry.enabled === false → disabled
- * 5. global config file exists but cannot be parsed → disabled
- * 6. otherwise enabled (unset config means on; opt-out model)
+ * 4. OPENSPEC_TELEMETRY set to an on-value → enabled
+ * 5. global config telemetry.enabled === true → enabled
+ * 6. otherwise disabled (unset config, unreadable config, or enabled:false)
  *
  * Kept synchronous so call sites need not become async. Reads config via
  * sync getGlobalConfig() rather than async getTelemetryConfig().
  */
 export function isTelemetryEnabled(): boolean {
   // Explicit opt-out, and the DO_NOT_TRACK standard. Both are read
-  // tolerantly (see opt-out.ts): an opt-out that only worked for one exact
-  // spelling would leave users tracked who believe they are not.
+  // tolerantly (see opt-out.ts), and both win over any opt-in.
   if (isTelemetryOptedOutByEnv()) {
     return false;
   }
@@ -88,18 +89,14 @@ export function isTelemetryEnabled(): boolean {
     return false;
   }
 
-  // Global config opt-out (env/CI remain hard overrides above)
-  if (getGlobalConfig().telemetry?.enabled === false) {
-    return false;
+  // Explicit environment opt-in.
+  if (isTelemetryExplicitlyEnabled()) {
+    return true;
   }
 
-  // A config file that cannot be parsed reads as defaults, which carry no
-  // opt-out, but the file itself may hold one. Unknown is not consent.
-  if (isGlobalConfigUnreadable()) {
-    return false;
-  }
-
-  return true;
+  // Global config opt-in. A file that cannot be parsed reads as defaults,
+  // which carry no opt-in, so unknown stays off.
+  return getGlobalConfig().telemetry?.enabled === true;
 }
 
 /**
@@ -213,7 +210,7 @@ export async function maybeShowTelemetryNotice(
     // Display notice on stderr, not stdout: stdout is reserved for command
     // output (raw passthrough text, JSON, etc.) and must stay parser/pipe-safe.
     console.error(
-      'Note: OpenSpec collects anonymous usage stats. Opt out: OPENSPEC_TELEMETRY=0 or openspec config set telemetry.enabled false'
+      'Note: OpenSpec telemetry is enabled. Anonymous usage stats are sent. Disable: OPENSPEC_TELEMETRY=0 or openspec config set telemetry.enabled false'
     );
 
     // Mark as seen

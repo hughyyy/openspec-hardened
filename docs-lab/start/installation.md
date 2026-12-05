@@ -5,38 +5,34 @@
 
 ## Install
 
-On macOS or Linux, in your terminal:
+This hardened build is **local-first**. It never fetches an installer script and never downloads from a remote release page while installing.
+
+From this checkout (Node.js 22.20.0 or higher):
 
 ```bash
-curl -fsSL https://openspec.dev/cli/install.sh | sh
+pnpm install --frozen-lockfile
+pnpm build
+npm link
 ```
 
-On Windows, in PowerShell:
+For a standalone binary, put `SHA256SUMS` and the release asset in one directory, then:
 
-```powershell
-irm https://openspec.dev/cli/install.ps1 | iex
+```bash
+OPENSPEC_DOWNLOAD_URL=/path/to/release-files openspec install
 ```
 
-If the installer prints an `export PATH=...` line, run it. Then [check it worked](#check-it-worked).
+`openspec install` runs the `install.sh` / `install.ps1` shipped inside this package and copies the asset from that directory after checking its SHA-256. A URL in `OPENSPEC_DOWNLOAD_URL` is refused.
+
+Then [check it worked](#check-it-worked).
 
 ## Install with your AI assistant
 
-Paste this into your AI chat:
+Point your assistant at this repository's [install.md](https://github.com/Fission-AI/OpenSpec/blob/main/install.md). The file is written for an agent that can run shell commands; it uses the local build/install flow above, not a remote one-liner.
 
-```text
-Fetch https://raw.githubusercontent.com/Fission-AI/OpenSpec/main/install.md and follow it.
-```
+Expect your assistant to:
 
-Or, in your terminal, pipe it into a CLI agent (Claude Code shown):
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/Fission-AI/OpenSpec/main/install.md | claude
-```
-
-That fetches [install.md at the repo root](https://github.com/Fission-AI/OpenSpec/blob/main/install.md), a prompt written for any agent that can run shell commands (a few IDE integrations can't). Expect your assistant to:
-
-1. Skip the install if the CLI is already on your machine, and offer to update it the way it was installed. If that was npm or Homebrew, mention once that `openspec install` switches to the standalone install, without pushing it. Otherwise, show you the install command above and wait for your confirmation before running it.
-2. Use npm instead only if you ask for it or the installer fails, and stop if your Node is older than 22.20.0.
+1. Skip the install if the CLI is already on your machine, and offer to update it the way it was installed. Otherwise build and link this checkout, waiting for your confirmation before running anything.
+2. Stop if your Node is older than 22.20.0.
 3. Verify `openspec` is on your PATH.
 4. Name the folder it thinks you mean, suggest the AI tool you're already talking to, and ask which others you use, then run `openspec init` there (the [project setup](setup.md) step).
 5. Report what init created and the exact spelling to invoke OpenSpec in your tool.
