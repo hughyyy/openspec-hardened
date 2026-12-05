@@ -129,21 +129,24 @@ Next, [set up your project](setup.md). If your assistant already ran init, that 
 
 ## Install options
 
-To pick a version or a folder, set a variable before `sh`:
+`openspec install` reads only local files. Put the release asset and its `SHA256SUMS` in one
+directory, then choose a version label and install folder with environment variables:
 
 ```bash
-curl -fsSL https://openspec.dev/cli/install.sh | OPENSPEC_VERSION=v1.15.0 sh
+OPENSPEC_VERSION=v2.3.0 \
+OPENSPEC_INSTALL_DIR="$HOME/.local/bin" \
+OPENSPEC_DOWNLOAD_URL=/media/releases/v2.3.0 \
+openspec install
 ```
 
-- **`OPENSPEC_VERSION`**: the release to install, such as `v1.15.0`. The default is the newest release.
-- **`OPENSPEC_INSTALL_DIR`**: the folder to install to. The default is `~/.local/bin` (Windows: `%LOCALAPPDATA%\Programs\openspec`).
+- **`OPENSPEC_DOWNLOAD_URL`**: the local directory holding `SHA256SUMS` and the release asset.
+  Required. A URL is refused; this build never downloads.
+- **`OPENSPEC_VERSION`**: the label to report and record. Defaults to `latest`.
+- **`OPENSPEC_INSTALL_DIR`**: the folder to install to. The default is `~/.local/bin` (Windows:
+  `%LOCALAPPDATA%\Programs\openspec`).
 
-On Windows, set the variable first:
-
-```powershell
-$env:OPENSPEC_VERSION = 'v1.15.0'
-irm https://openspec.dev/cli/install.ps1 | iex
-```
+The asset is verified against `SHA256SUMS` before it is moved into place. If the download is
+missing, the installer stops.
 
 On Alpine Linux, run `apk add libstdc++ libgcc` before installing.
 

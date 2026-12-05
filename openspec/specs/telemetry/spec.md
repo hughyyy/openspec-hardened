@@ -2,12 +2,12 @@
 
 ## Purpose
 
-This spec defines how OpenSpec collects anonymous usage telemetry to help improve the tool. It governs the `src/telemetry/` module, which handles PostHog integration, privacy-preserving event design, user opt-out mechanisms, and first-run notice display. The spec ensures telemetry is minimal, transparent, and respects user privacy.
+This spec defines how OpenSpec collects anonymous usage telemetry, and only after the user opts in. It governs the `src/telemetry/` module, which handles PostHog integration, privacy-preserving event design, opt-in and opt-out mechanisms, and first-run notice display. The spec ensures telemetry is off unless requested, minimal, transparent, and respectful of user privacy.
 
 ## Requirements
 
 ### Requirement: Command execution tracking
-The system SHALL send a `command_executed` event to PostHog when any CLI command executes, including only the command name and OpenSpec version as properties.
+The system SHALL send a `command_executed` event to PostHog when any CLI command executes and telemetry is enabled, including only the command name and OpenSpec version as properties.
 
 #### Scenario: Standard command execution
 - **WHEN** a user runs any openspec command
@@ -27,6 +27,21 @@ The system SHALL NOT include command arguments, file paths, project names, spec 
 #### Scenario: IP address exclusion
 - **WHEN** the system sends a telemetry event
 - **THEN** the event explicitly sets `$ip: null` to prevent IP tracking
+
+### Requirement: Opt-in by default
+The system SHALL keep telemetry disabled unless the user explicitly enables it. Unset configuration, an unreadable config file, and the absence of any opt-in signal SHALL all mean disabled.
+
+#### Scenario: No opt-in
+- **WHEN** the environment has no `OPENSPEC_TELEMETRY` value and the config file has no `telemetry.enabled: true`
+- **THEN** the system sends no telemetry events
+
+#### Scenario: Environment opt-in
+- **WHEN** `OPENSPEC_TELEMETRY=1` (or `true`, `yes`, `on`) is set
+- **THEN** telemetry is enabled, subject to the CI rule below
+
+#### Scenario: Config opt-in
+- **WHEN** the global config contains `telemetry.enabled: true` and no environment override is set
+- **THEN** telemetry is enabled
 
 ### Requirement: Environment variable opt-out
 The system SHALL disable telemetry when `OPENSPEC_TELEMETRY=0` or `DO_NOT_TRACK=1` environment variables are set.
@@ -95,8 +110,8 @@ The system SHALL generate a random UUID as an anonymous identifier on first tele
 - **WHEN** a user runs multiple commands across sessions
 - **THEN** the same anonymousId is used for all events
 
-#### Scenario: Lazy generation with opt-out
-- **WHEN** a user opts out before running any command
+#### Scenario: Lazy generation without opt-in
+- **WHEN** a user never opts in
 - **THEN** no anonymousId is ever generated or stored
 
 ### Requirement: Immediate event sending
