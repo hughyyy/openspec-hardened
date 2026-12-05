@@ -1,6 +1,11 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { getSchemaDir, resolveSchema, listSchemasWithInfo } from './resolver.js';
+import {
+  getPackageSchemasDir,
+  getSchemaDir,
+  resolveSchema,
+  listSchemasWithInfo,
+} from './resolver.js';
 import { ArtifactGraph } from './graph.js';
 import { detectCompleted } from './state.js';
 import {
@@ -111,6 +116,8 @@ export interface ArtifactInstructions {
   rules: string[] | undefined;
   /** Referenced-store index (read-only upstream context; omitted when no references are declared) */
   references?: ReferenceIndexEntry[];
+  /** Where the template body came from, for the untrusted-content envelope */
+  templateSource: string;
   /** Template content (structure to follow - this IS the output format) */
   template: string;
   /** Dependencies with completion status and paths */
@@ -258,6 +265,43 @@ export function loadTemplate(
       fullPath
     );
   }
+}
+
+/** True when `relativePath` names a location inside the base directory. */
+function isWithinDir(relativePath: string): boolean {
+  return (
+    relativePath.length > 0 &&
+    relativePath !== '..' &&
+    !relativePath.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relativePath)
+  );
+}
+
+/**
+ * Names a template's origin for the untrusted-content envelope: relative to
+ * the repository when a project-local schema won resolution, relative to the
+ * package for a built-in one, and a user-tier marker otherwise. The result is
+ * printed, never resolved back to a filesystem path.
+ */
+function describeTemplateSource(
+  schemaName: string,
+  templatePath: string,
+  projectRoot?: string
+): string {
+  const schemaDir = getSchemaDir(schemaName, projectRoot);
+  if (schemaDir && projectRoot) {
+    const fromProject = path.relative(projectRoot, schemaDir);
+    if (isWithinDir(fromProject)) {
+      return `${fromProject.split(path.sep).join('/')}/templates/${templatePath}`;
+    }
+  }
+  if (schemaDir) {
+    const fromPackage = path.relative(getPackageSchemasDir(), schemaDir);
+    if (isWithinDir(fromPackage)) {
+      return `schemas/${schemaName}/templates/${templatePath}`;
+    }
+  }
+  return `user_schema:${schemaName}/templates/${templatePath}`;
 }
 
 /**
@@ -419,6 +463,11 @@ export function generateInstructions(
     ...(context.skippedArtifacts?.has(artifact.id)
       ? { skipped: true, warning: SKIP_SPECS_INSTRUCTIONS_WARNING }
       : {}),
+    templateSource: describeTemplateSource(
+      context.schemaName,
+      artifact.template,
+      context.projectRoot
+    ),
     template: templateContent,
     dependencies,
     unlocks,

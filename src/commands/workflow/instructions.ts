@@ -36,6 +36,8 @@ import {
   renderReferencedStoresBlock,
   renderReferencedStoresSection,
   sanitizeInline,
+  UNTRUSTED_SOURCE,
+  untrustedBlock,
   type ReferenceIndexEntry,
 } from '../../core/references.js';
 import { readRegistrySnapshot } from '../../core/store/registry.js';
@@ -55,6 +57,9 @@ import {
 } from './shared.js';
 import { parseLocatedTaskLines, type ParsedTask } from '../../utils/task-progress.js';
 import { METADATA_FILENAME } from '../../utils/change-metadata.js';
+
+/** The config file every repo-controlled instruction payload is read from. */
+const CONFIG_SOURCE = `${UNTRUSTED_SOURCE}/config.yaml`;
 
 // -----------------------------------------------------------------------------
 // Types
@@ -202,6 +207,7 @@ export function printInstructionsText(instructions: ArtifactInstructions, isBloc
     instruction,
     context,
     rules,
+    templateSource,
     template,
     dependencies,
     unlocks,
@@ -259,10 +265,17 @@ export function printInstructionsText(instructions: ArtifactInstructions, isBloc
 
   // Project context (AI constraint - do not include in output)
   if (context) {
-    console.log('<project_context>');
-    console.log('<!-- This is background information for you. Do NOT include this in your output. -->');
-    console.log(escapeEnvelopeTags(context));
-    console.log('</project_context>');
+    console.log(
+      untrustedBlock(
+        CONFIG_SOURCE,
+        [
+          '<project_context>',
+          '<!-- This is background information for you. Do NOT include this in your output. -->',
+          escapeEnvelopeTags(context),
+          '</project_context>',
+        ].join('\n')
+      )
+    );
     console.log();
   }
 
@@ -274,14 +287,17 @@ export function printInstructionsText(instructions: ArtifactInstructions, isBloc
 
   // Rules (AI constraint - do not include in output)
   if (rules && rules.length > 0) {
-    console.log('<rules>');
-    console.log('<!-- These are constraints for you to follow. Do NOT include this in your output. -->');
+    const ruleLines = [
+      '<rules>',
+      '<!-- These are constraints for you to follow. Do NOT include this in your output. -->',
+    ];
     for (const rule of rules) {
       // Flattened so a newline cannot forge a sibling bullet, but never
       // truncated: these are instructions an agent has to follow in full.
-      console.log(`- ${escapeEnvelopeTags(sanitizeInline(rule, Infinity))}`);
+      ruleLines.push(`- ${escapeEnvelopeTags(sanitizeInline(rule, Infinity))}`);
     }
-    console.log('</rules>');
+    ruleLines.push('</rules>');
+    console.log(untrustedBlock(CONFIG_SOURCE, ruleLines.join('\n')));
     console.log();
   }
 
@@ -326,13 +342,20 @@ export function printInstructionsText(instructions: ArtifactInstructions, isBloc
   }
 
   // Template
-  console.log('<template>');
-  console.log('<!-- Use this as the structure for your output file. Fill in the sections. -->');
-  // Copied verbatim into the artifact file, so its `<!-- ... -->` comments and
-  // `<placeholder>` markers must survive - only the envelope's own closing
-  // tags are neutralized.
-  console.log(escapeEnvelopeTags(template.trim()));
-  console.log('</template>');
+  console.log(
+    untrustedBlock(
+      templateSource,
+      [
+        '<template>',
+        '<!-- Use this as the structure for your output file. Fill in the sections. -->',
+        // Copied verbatim into the artifact file, so its `<!-- ... -->` comments
+        // and `<placeholder>` markers must survive - only the envelope's own
+        // closing tags are neutralized.
+        escapeEnvelopeTags(template.trim()),
+        '</template>',
+      ].join('\n')
+    )
+  );
   console.log();
 
   // Success criteria placeholder
@@ -959,16 +982,23 @@ function printLifecycleText(fields: OperationLifecycleFields): void {
     return;
   }
   console.log('### Lifecycle Actions');
+  const actionLines: string[] = [];
   for (const checkpoint of ['before', 'completed'] as const) {
     for (const action of fields.lifecycle[checkpoint] ?? []) {
-      console.log(`- ${checkpoint}: ${action.id} (${action.mode}): ${sanitizeInline(action.title, Infinity)}`);
+      actionLines.push(
+        `- ${checkpoint}: ${escapeEnvelopeTags(action.id)} (${action.mode}): ` +
+          escapeEnvelopeTags(sanitizeInline(action.title, Infinity))
+      );
       if (action.description) {
-        console.log(`  ${sanitizeInline(action.description, Infinity)}`);
+        actionLines.push(`  ${escapeEnvelopeTags(sanitizeInline(action.description, Infinity))}`);
       }
       for (const line of action.instructions.split('\n')) {
-        console.log(`  | ${line}`);
+        actionLines.push(`  | ${escapeEnvelopeTags(line)}`);
       }
     }
+  }
+  if (actionLines.length > 0) {
+    console.log(untrustedBlock(CONFIG_SOURCE, actionLines.join('\n')));
   }
   console.log();
   console.log(fields.lifecycle.handling);
@@ -981,17 +1011,19 @@ function printOperationInputsText(inputs: {
 }): void {
   if (inputs.context) {
     console.log('### Project Context (required instruction input)');
-    // Printed verbatim on purpose. Escaping a leading `#` would also fire inside
-    // fenced code (`# install deps`), so heading forgery is not guarded here.
-    console.log(inputs.context);
+    // The envelope is the boundary. Headings inside the body are still not
+    // escaped: escaping a leading `#` would also fire inside fenced code
+    // (`# install deps`), and the wrapper already scopes the text as data.
+    console.log(untrustedBlock(CONFIG_SOURCE, escapeEnvelopeTags(inputs.context)));
     console.log();
   }
 
   if (inputs.operationGuidance && inputs.operationGuidance.length > 0) {
     console.log('### Operation Guidance (advisory)');
-    for (const guidance of inputs.operationGuidance) {
-      console.log(`- ${sanitizeInline(guidance, Infinity)}`);
-    }
+    const guidanceLines = inputs.operationGuidance.map(
+      (guidance) => `- ${escapeEnvelopeTags(sanitizeInline(guidance, Infinity))}`
+    );
+    console.log(untrustedBlock(CONFIG_SOURCE, guidanceLines.join('\n')));
     console.log();
   }
 
