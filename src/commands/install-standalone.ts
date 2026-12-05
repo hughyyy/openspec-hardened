@@ -128,14 +128,14 @@ function runInstaller(scriptPath: string, env: NodeJS.ProcessEnv): Promise<numbe
   const args = windows
     ? ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath]
     : [scriptPath];
-  const { promise, resolve, reject } = Promise.withResolvers<number>();
-  const child = spawn(command, args, {
-    stdio: 'inherit',
-    env,
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      stdio: 'inherit',
+      env,
+    });
+    child.on('error', reject);
+    child.on('close', (code) => resolve(code ?? 1));
   });
-  child.on('error', reject);
-  child.on('close', (code) => resolve(code ?? 1));
-  return promise;
 }
 
 export async function installStandalone(options: { version?: string } = {}): Promise<void> {
