@@ -162,7 +162,6 @@ program
       getCliInstallInfo,
       checkForCliUpdate,
       getCliUpdateCommand,
-      canSelfUpgrade,
       buildVersionReportLines,
     } = await import('../core/version-check.js');
     const install = getCliInstallInfo();
@@ -177,10 +176,8 @@ program
             update: {
               ...update,
               command,
-              canSelfUpgrade:
-                update.status === 'available'
-                  ? canSelfUpgrade(install.location, process.cwd())
-                  : false,
+              // No self-upgrade path remains: the CLI only prints the command.
+              canSelfUpgrade: false,
             },
           }
         : {}),
@@ -348,7 +345,7 @@ program
       }
 
       // A dry run reports the plan and nothing else: no network check, no
-      // upgrade prompt, no output that would break --json.
+      // upgrade offer, no output that would break --json.
       if (options?.dryRun) {
         const [{ UpdateCommand }, { formatUpdatePlan }] = await Promise.all([
           import('../core/update.js'),
@@ -363,74 +360,23 @@ program
       }
 
       const [
-        {
-          getInstallDir,
-          isSourceCheckout,
-          getAvailableCliUpdate,
-          shouldOfferUpgrade,
-          displayCliUpdateNote,
-          offerCliUpgrade,
-          rerunUpdateWithUpgradedCli,
-          displayUpgradeCommand,
-        },
-        { isInteractive },
+        { getInstallDir, isSourceCheckout, getAvailableCliUpdate, displayCliUpdateNote },
         { UpdateCommand },
       ] = await Promise.all([
         import('../core/version-check.js'),
-        import('../utils/interactive.js'),
         import('../core/update.js'),
       ]);
       const installDir = getInstallDir();
       // Running from a clone: the version is whatever the branch says, so any
-      // upgrade advice would be noise. Decided before the request, so a
-      // contributor never waits on an answer that gets thrown away.
+      // upgrade advice would be noise. The passive check is off, so this is
+      // null in practice; a version already known from elsewhere is still
+      // printed as advice, never executed.
       const latestVersion = isSourceCheckout(installDir) ? null : await getAvailableCliUpdate();
-      const announce = latestVersion !== null;
-      // Offer to upgrade first: this process generates files from its own
-      // templates, so upgrading afterwards would leave the old ones on disk.
-      // Both streams must be a terminal — with stdout redirected the question
-      // lands in the file and the user waits at a blank screen forever.
-      const canOffer =
-        announce &&
-        shouldOfferUpgrade({
-          installDir,
-          projectPath: targetPath,
-          interactive: isInteractive(),
-          stdoutIsTty: Boolean(process.stdout.isTTY),
-        });
-
-      let declined = false;
-      if (latestVersion && canOffer) {
-        displayCliUpdateNote(latestVersion, targetPath, { withCommand: false });
-        const outcome = await offerCliUpgrade(latestVersion);
-
-        // Set the code and return rather than process.exit: exiting here would
-        // skip commander's postAction hook, killing the telemetry flush
-        // mid-request.
-        if (outcome === 'cancelled') {
-          // Ctrl-C means stop the command, not fall through to more prompts.
-          process.exitCode = 130;
-          return;
-        }
-        if (outcome === 'upgraded') {
-          process.exitCode = await rerunUpdateWithUpgradedCli(targetPath, {
-            force: options?.force,
-          });
-          return;
-        }
-        // Declined, failed, or upgraded-but-unreachable: fall through to the
-        // update, then leave the command on screen underneath it.
-        declined = true;
-      }
 
       const updateCommand = new UpdateCommand({ force: options?.force });
       await updateCommand.execute(targetPath);
 
-      if (declined) {
-        // The headline was printed before the prompt; only the manual route is
-        // still owed, and it belongs where the user is looking now.
-        displayUpgradeCommand(targetPath);
-      } else if (latestVersion) {
+      if (latestVersion) {
         displayCliUpdateNote(latestVersion, targetPath);
       }
 
@@ -444,7 +390,7 @@ program
       // failWithError sets the exit code. Returning instead of process.exit()
       // lets piped stdout drain - an exit can cut the JSON document short where
       // pipes are asynchronous (macOS, Windows) - and keeps commander's
-      // postAction telemetry flush, as the upgrade paths above already do.
+      // postAction telemetry flush.
       await failWithError(error, {
         enabled: options?.dryRun && options?.json,
         payload: { changes: [], notes: [], failures: [] },

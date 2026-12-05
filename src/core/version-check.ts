@@ -5,10 +5,8 @@ import path from 'path';
 import { createRequire } from 'module';
 import { fileURLToPath } from 'url';
 import chalk from 'chalk';
-import { isCiEnvironment } from '../utils/ci.js';
-import { isTelemetryOptedOutByEnv } from '../telemetry/opt-out.js';
 import { FileSystemUtils } from '../utils/file-system.js';
-import { getGlobalConfig, isGlobalConfigUnreadable } from './global-config.js';
+import { isOffline } from './offline.js';
 import { findCopiesOnPath, samePath } from '../utils/executable-path.js';
 
 const require = createRequire(import.meta.url);
@@ -17,7 +15,6 @@ const { name: PACKAGE_NAME, version: OPENSPEC_VERSION } = require('../../package
 const DEFAULT_REGISTRY = 'https://registry.npmjs.org';
 const REQUEST_TIMEOUT_MS = 1500;
 const MAX_RESPONSE_BYTES = 256 * 1024;
-const VERSION_PROBE_TIMEOUT_MS = 5000;
 const MAX_REDIRECTS = 3;
 
 /**
@@ -59,26 +56,20 @@ function standaloneUpgradeCommand(): string | null {
 }
 
 /**
- * The check is opt-out and must never get in the way: no network in CI or
- * tests, an explicit escape hatch for anyone offline or air-gapped, and the
- * same privacy signals telemetry already honors — a user who set DO_NOT_TRACK
- * or telemetry.enabled false did not agree to a different outbound request.
+ * Passive checks are off entirely: `openspec update` and plain
+ * `openspec version` make no request. Only an explicit
+ * `openspec version --check` (`requested === true`) may reach the network.
  *
- * `requested` is an explicit `openspec version --check`: the user asked for
- * this one request, so neither the telemetry signals nor CI detection apply
- * to it. Only the update-check opt-out and the test guard still stop it.
+ * The hard gates still stop even that request: the update-check opt-out, the
+ * test guard, and the master offline switch. CI and telemetry signals are not
+ * consulted — a requested check is the user asking for exactly this one
+ * request, and no passive check exists for them to suppress.
  */
 function isCheckEnabled(requested: boolean): boolean {
   if (process.env.OPENSPEC_NO_UPDATE_CHECK !== undefined) return false;
   if (process.env.NODE_ENV === 'test') return false;
-  if (requested) return true;
-  if (isCiEnvironment()) return false;
-  if (isTelemetryOptedOutByEnv()) return false;
-  // Same config opt-out as telemetry (env remains the hard override above).
-  if (getGlobalConfig().telemetry?.enabled === false) return false;
-  // A config that cannot be parsed may be hiding that opt-out.
-  if (isGlobalConfigUnreadable()) return false;
-  return true;
+  if (isOffline()) return false;
+  return requested === true;
 }
 
 /**
@@ -99,28 +90,13 @@ function configuredRegistry(): string | undefined {
  * A rejected registry disables the check rather than falling back to public
  * npm. Falling back would send a request an organization on an internal mirror
  * deliberately avoided, and would then report a version resolved against a
- * registry the eventual `npm install -g` does not use.
+ * registry the printed upgrade command does not use.
  */
 export function registryUrl(): string | null {
   const configured = configuredRegistry();
   if (configured && !/^https:\/\//i.test(configured)) return null;
   const base = configured ?? DEFAULT_REGISTRY;
   return `${base.replace(/\/+$/, '')}/${PACKAGE_NAME}/latest`;
-}
-
-/**
- * True when the check is talking to the public npm registry. Read from the raw
- * env var, not from registryUrl(), so a registry that was rejected above still
- * disqualifies a self-upgrade instead of looking like the default.
- */
-function isDefaultRegistry(): boolean {
-  const configured = configuredRegistry();
-  if (!configured) return true;
-  try {
-    return new URL(configured).origin === new URL(DEFAULT_REGISTRY).origin;
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -250,9 +226,9 @@ function httpsGet(
               // Cross-host is allowed - that is the whole point of following a
               // redirect for a mirror or corporate front-end - but never off
               // TLS: a MITM on a cleartext hop would control the "newer
-              // version" answer, and the reply cannot install anything on its
-              // own (canSelfUpgrade refuses a non-default registry, and the
-              // version is re-validated against a strict pattern).
+              // version" answer, and that answer only ever reaches the
+              // terminal as advice (the version is re-validated against a
+              // strict pattern, and nothing is installed).
               if (next.protocol === 'https:') {
                 send(next);
                 return;
@@ -392,8 +368,12 @@ export interface CliUpdateCheck {
 
 /**
  * Checks the registry while preserving enough detail for callers to explain
- * why no newer version was reported. Never throws. Pass `requested` only when
- * the user explicitly asked for the check.
+ * why no newer version was reported. Never throws.
+ *
+ * Passive calls are always disabled: there is no background or update-time
+ * request. Pass `requested: true` only for an explicit `version --check`; even
+ * then `OPENSPEC_NO_UPDATE_CHECK`, `NODE_ENV=test`, and `OPENSPEC_OFFLINE`
+ * turn it into `disabled` without opening a socket.
  */
 export async function checkForCliUpdate(
   options: { requested?: boolean } = {}
@@ -554,8 +534,8 @@ export function npmPrefixFromInstallDir(installDir: string | null): string | nul
 
 /**
  * True only when npm itself owns this copy. Everything else — a pnpm, bun,
- * yarn or volta global — would be made worse by `npm install -g`, which adds a
- * second copy that may not even be the one on PATH.
+ * yarn or volta global — would be handed the wrong upgrade command: `npm
+ * install -g` adds a second copy that may not even be the one on PATH.
  */
 export function isNpmGlobalInstall(
   installDir: string | null,
@@ -580,7 +560,7 @@ export function isNpmGlobalInstall(
     // Corroborate with something npm itself wrote: the bin dir on POSIX, the
     // .cmd shim on Windows. The prefix alone proves nothing — it is just the
     // parent of the node_modules dir the CLI resolved from, so a hand-copied
-    // portable tree would pass and be offered an npm upgrade it never had.
+    // portable tree would pass and be labelled an npm install it never was.
     return fs.existsSync(
       process.platform === 'win32' ? path.join(prefix, 'openspec.cmd') : path.join(prefix, 'bin')
     );
@@ -746,16 +726,10 @@ export function buildVersionReportLines(
 export function buildCliUpdateLines(
   latestVersion: string,
   installDir: string | null,
-  projectPath: string,
-  options: { withCommand?: boolean } = {}
+  projectPath: string
 ): string[] {
   const lines = [`A newer OpenSpec CLI is available (v${OPENSPEC_VERSION} → v${latestVersion}).`];
-
-  // Omitted when we are about to offer to run it — printing a command and then
-  // asking to run that same command reads like the user has to do both.
-  if (options.withCommand !== false) {
-    lines.push(...buildUpgradeCommandLines(installDir, projectPath));
-  }
+  lines.push(...buildUpgradeCommandLines(installDir, projectPath));
   if (installDir) {
     lines.push(`  Running from: ${installDir}`);
   }
@@ -798,272 +772,6 @@ export function buildUpgradeCommandLines(
   return lines;
 }
 
-// cross-spawn resolves npm's shim on Windows, where spawning "npm" directly
-// fails. Loaded lazily so ordinary runs skip its module graph.
-let cachedSpawn: typeof import('child_process').spawn | undefined;
-function loadSpawn(): typeof import('child_process').spawn {
-  if (cachedSpawn === undefined) {
-    cachedSpawn = require('cross-spawn') as typeof import('child_process').spawn;
-  }
-  return cachedSpawn;
-}
-
-/**
- * Whether we can run the upgrade for the user instead of only printing it.
- *
- * Only an npm-owned global install qualifies, because `npm install -g` is the
- * only command we run: a pnpm/bun/yarn/volta global would get a second copy
- * that may not be the one on PATH, a project dependency belongs to that
- * project's package manager, an npx/dlx cache has nothing to upgrade, and a
- * source checkout is not an install at all.
- *
- * A non-default registry is also disqualifying. `npm install -g` resolves
- * against whatever `npm_config_registry` says, which npm may have read from a
- * cloned repository's .npmrc — so such a registry may still inform the check,
- * but must never be the thing that offers to install a global package.
- */
-export function canSelfUpgrade(installDir: string | null, projectPath: string): boolean {
-  if (!installDir) return false;
-  if (!isDefaultRegistry()) return false;
-  if (isEphemeralRunnerInstall(installDir)) return false;
-  // Both anchors matter: `openspec update ../other` from a project that owns
-  // the CLI as a dependency is still a project-local install.
-  if (isProjectLocalInstall(installDir, projectPath)) return false;
-  if (isProjectLocalInstall(installDir)) return false;
-  if (isSourceCheckout(installDir)) return false;
-  return isNpmGlobalInstall(installDir);
-}
-
-/**
- * Whether to offer the upgrade rather than just print the command. Kept here,
- * as a pure function of the environment, because the interesting mistakes live
- * in this decision: offering where `npm install -g` cannot help, or asking a
- * question no one can answer.
- */
-export function shouldOfferUpgrade(params: {
-  installDir: string | null;
-  projectPath: string;
-  interactive: boolean;
-  stdoutIsTty: boolean;
-}): boolean {
-  // A prompt written to a redirected stdout is a question the user never sees
-  // and the command waits on forever.
-  if (!params.interactive || !params.stdoutIsTty) return false;
-  return canSelfUpgrade(params.installDir, params.projectPath);
-}
-
-/**
- * Runs `npm install -g <pkg>@latest`, inheriting stdio so npm's own output —
- * including any auth or permission prompt — reaches the user directly.
- * Resolves true only on a clean exit.
- */
-async function runGlobalUpgrade(): Promise<boolean> {
-  const spawn = loadSpawn();
-
-  return new Promise((resolve) => {
-    const child = spawn('npm', ['install', '-g', `${PACKAGE_NAME}@latest`], {
-      stdio: 'inherit',
-    });
-    child.on('error', () => resolve(false));
-    child.on('close', (code) => resolve(code === 0));
-  });
-}
-
-/**
- * The `openspec` npm installs alongside its global package, so the upgrade can
- * be handed to the copy npm just wrote rather than to whatever PATH resolves.
- * Null when it cannot be found, in which case PATH is the only option left.
- */
-export function upgradedBinPath(
-  roots: string[] = npmGlobalRoots(),
-  installDir: string | null = getInstallDir()
-): string | null {
-  // The copy npm just replaced tells us exactly which prefix it wrote to;
-  // a root derived from the node binary can point at an unrelated install.
-  const ownPrefix = npmPrefixFromInstallDir(installDir);
-  const ordered = ownPrefix
-    ? [
-        process.platform === 'win32'
-          ? path.join(ownPrefix, 'node_modules')
-          : path.join(ownPrefix, 'lib', 'node_modules'),
-        ...roots,
-      ]
-    : roots;
-
-  for (const root of ordered) {
-    // npm writes the shim beside the global root on Windows
-    // (%APPDATA%\\npm\\openspec.cmd) and in <prefix>/bin on POSIX.
-    const candidates =
-      process.platform === 'win32'
-        ? [path.join(path.dirname(root), 'openspec.cmd')]
-        : [path.resolve(root, '..', '..', 'bin', 'openspec')];
-
-    for (const candidate of candidates) {
-      try {
-        if (fs.existsSync(candidate)) return candidate;
-      } catch {
-        // Unreadable candidate; try the next one.
-      }
-    }
-  }
-  return null;
-}
-
-/**
- * Asks a CLI binary its version. Used to confirm an upgrade actually landed:
- * `npm install -g` exits 0 even when it installed nothing, so its exit code
- * alone cannot justify telling the user they are on a new version.
- */
-export function readCliVersion(binPath: string): Promise<string | null> {
-  const spawn = loadSpawn();
-
-  return new Promise((resolve) => {
-    let output = '';
-    let child;
-    try {
-      child = spawn(binPath, ['--version'], { stdio: ['ignore', 'pipe', 'ignore'] });
-    } catch {
-      resolve(null);
-      return;
-    }
-
-    // Never let a probe hold the CLI open: a wrapper that traps SIGTERM would
-    // otherwise keep the process alive for as long as it runs.
-    child.unref();
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL');
-      resolve(null);
-    }, VERSION_PROBE_TIMEOUT_MS);
-
-    child.stdout?.on('data', (chunk: Buffer) => {
-      output += chunk.toString();
-    });
-    child.on('error', () => {
-      clearTimeout(timer);
-      resolve(null);
-    });
-    child.on('close', () => {
-      clearTimeout(timer);
-      // A line that is only a version, not the first version-shaped token
-      // anywhere: a wrapper banner ("Node.js v25.8.1 | OpenSpec") would
-      // otherwise be read as the answer.
-      const version = output
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter((line) => SAFE_VERSION.test(line.replace(/^v/, '')))
-        .pop();
-      resolve(version ? version.replace(/^v/, '') : null);
-    });
-  });
-}
-
-export type UpgradeOutcome = 'upgraded' | 'declined' | 'failed' | 'cancelled' | 'not-on-path';
-
-function isPromptCancellation(error: unknown): boolean {
-  const name = (error as { name?: string } | undefined)?.name;
-  return name === 'ExitPromptError' || name === 'AbortPromptError';
-}
-
-/**
- * Offers to run the upgrade and reports what actually happened. The version is
- * read back from the installed binary rather than assumed, so "upgraded" is a
- * fact and a PATH that still answers with the old copy is caught here instead
- * of silently doing nothing.
- */
-export async function offerCliUpgrade(latestVersion: string): Promise<UpgradeOutcome> {
-  const { confirm } = await import('@inquirer/prompts');
-
-  let accepted = false;
-  try {
-    accepted = await confirm({
-      message: `Upgrade to v${latestVersion} now?`,
-      default: true,
-    });
-  } catch (error) {
-    // Ctrl-C means stop, not "no thanks, carry on with everything else".
-    return isPromptCancellation(error) ? 'cancelled' : 'declined';
-  }
-  if (!accepted) return 'declined';
-
-  console.log();
-  const installed = await runGlobalUpgrade();
-  console.log();
-
-  if (!installed) {
-    console.log(chalk.yellow('The upgrade did not complete. A global install may need'));
-    console.log(chalk.yellow('elevated permissions, or a different package manager.'));
-    return 'failed';
-  }
-
-  const binPath = upgradedBinPath();
-  const version = await readCliVersion(binPath ?? 'openspec');
-
-  if (!version) {
-    console.log(chalk.yellow('Upgrade finished, but no "openspec" could be run to confirm it.'));
-    return 'not-on-path';
-  }
-  if (compareVersions(version, OPENSPEC_VERSION) <= 0) {
-    console.log(chalk.yellow(`Upgrade finished, but "openspec" still reports v${version}.`));
-    console.log(
-      chalk.dim(
-        binPath
-          ? // We asked the installed copy directly, so PATH is not the story.
-            `  npm reported success, but ${binPath} did not change.`
-          : '  Another install earlier on your PATH is answering first.'
-      )
-    );
-    return 'not-on-path';
-  }
-
-  console.log(chalk.green(`✓ Upgraded to v${version}.`));
-  return 'upgraded';
-}
-
-/**
- * Runs `openspec update` again with the CLI that was just installed — this
- * process is still the old code, so it cannot write the new workflows itself.
- * Resolves the exit code to pass along; when no `openspec` is on PATH the
- * upgrade still landed but nothing was regenerated, so it says so and
- * resolves 0 rather than reporting a failure the upgrade did not have.
- */
-export async function rerunUpdateWithUpgradedCli(
-  projectPath: string,
-  options: { force?: boolean; binPath?: string } = {}
-): Promise<number> {
-  const spawn = loadSpawn();
-  const binPath = options.binPath ?? upgradedBinPath() ?? 'openspec';
-  // The re-run stands in for the command the user typed, so it has to carry
-  // the flags they typed with it.
-  const args = ['update'];
-  if (options.force) args.push('--force');
-  // `--` so a path that looks like a flag stays a path.
-  args.push('--', projectPath);
-
-  return new Promise((resolve) => {
-    const child = spawn(binPath, args, {
-      stdio: 'inherit',
-      env: {
-        ...process.env,
-        // The child must not offer the upgrade again: if PATH still resolves
-        // to the old binary, prompting would loop forever.
-        OPENSPEC_NO_UPDATE_CHECK: '1',
-        // This is a continuation of the command the user already ran, and the
-        // parent recorded it; counting it twice would overstate usage.
-        OPENSPEC_TELEMETRY: '0',
-      },
-    });
-    child.on('error', () => {
-      // Nothing to hand off to: the upgrade landed but the instruction files
-      // are still the old ones, so this run did not do what was asked.
-      console.log(chalk.yellow('Instruction files were not regenerated.'));
-      console.log(chalk.dim('  Run "openspec update" to pick up the new workflows.'));
-      resolve(1);
-    });
-    // A child killed by a signal reports no code; that is not success.
-    child.on('close', (code) => resolve(code ?? 1));
-  });
-}
-
 /**
  * Prints the upgrade hint. Instruction files are generated by the installed
  * CLI, so "up to date" only ever means "matches this CLI" — without this note
@@ -1071,28 +779,13 @@ export async function rerunUpdateWithUpgradedCli(
  */
 export function displayCliUpdateNote(
   latestVersion: string,
-  projectPath: string = '.',
-  options: { withCommand?: boolean } = {}
+  projectPath: string = '.'
 ): void {
-  const [headline, ...rest] = buildCliUpdateLines(
-    latestVersion,
-    getInstallDir(),
-    projectPath,
-    options
-  );
+  const [headline, ...rest] = buildCliUpdateLines(latestVersion, getInstallDir(), projectPath);
 
   console.log();
   console.log(chalk.yellow(headline));
   for (const line of rest) {
-    console.log(chalk.dim(line));
-  }
-}
-
-/**
- * Prints just the manual command, for when the offer was declined or failed.
- */
-export function displayUpgradeCommand(projectPath: string = '.'): void {
-  for (const line of buildUpgradeCommandLines(getInstallDir(), projectPath)) {
     console.log(chalk.dim(line));
   }
 }

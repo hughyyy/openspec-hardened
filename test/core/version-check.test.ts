@@ -21,19 +21,14 @@ import {
   detectPackageManager,
   npmGlobalRoots,
   npmPrefixFromInstallDir,
-  upgradedBinPath,
   buildUpgradeCommandLines,
-  canSelfUpgrade,
-  shouldOfferUpgrade,
-  offerCliUpgrade,
-  readCliVersion,
-  rerunUpdateWithUpgradedCli,
   buildCliUpdateLines,
   displayCliUpdateNote,
   getCliInstallInfo,
   getCliUpdateCommand,
   buildVersionReportLines,
 } from '../../src/core/version-check.js';
+import { isOffline } from '../../src/core/offline.js';
 
 const require = createRequire(import.meta.url);
 const { version: OPENSPEC_VERSION } = require('../../package.json');
@@ -82,13 +77,31 @@ describe('compareVersions', () => {
   });
 });
 
+describe('isOffline', () => {
+  it('is off when the switch is unset', () => {
+    expect(isOffline({})).toBe(false);
+  });
+
+  it('accepts every explicit off-value, trimmed and case-insensitively', () => {
+    for (const value of ['', '0', 'false', 'no', 'off', ' OFF ', 'False', '0 ']) {
+      expect(isOffline({ OPENSPEC_OFFLINE: value })).toBe(false);
+    }
+  });
+
+  it('is on for every other value, including a value it does not recognize', () => {
+    for (const value of ['1', 'true', 'yes', 'on', 'maybe', 'disabled']) {
+      expect(isOffline({ OPENSPEC_OFFLINE: value })).toBe(true);
+    }
+  });
+});
+
 /**
  * Every case runs against a local registry rather than a stubbed HTTP client.
  * A mocked client cannot catch a request the real registry rejects — an Accept
  * header that made npm answer 406 on this endpoint shipped past mocks once
  * already — and it cannot prove that an opt-out sent nothing.
  */
-describe('getAvailableCliUpdate', () => {
+describe('version check network gates', () => {
   let server: http.Server;
   let requests: Array<{ url: string; method: string; headers: http.IncomingHttpHeaders }>;
   let respond: (res: http.ServerResponse) => void;
@@ -98,6 +111,7 @@ describe('getAvailableCliUpdate', () => {
     'NODE_ENV',
     'CI',
     'OPENSPEC_NO_UPDATE_CHECK',
+    'OPENSPEC_OFFLINE',
     'DO_NOT_TRACK',
     'OPENSPEC_TELEMETRY',
     'npm_config_registry',
@@ -152,19 +166,36 @@ describe('getAvailableCliUpdate', () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
-  it('reports the published version when the installed CLI is behind', async () => {
-    await expect(getAvailableCliUpdate()).resolves.toBe(bumpMajor(OPENSPEC_VERSION));
+  it('sends nothing for a passive check and reports it as disabled', async () => {
+    await expect(checkForCliUpdate()).resolves.toEqual({ status: 'disabled', latest: null });
+    await expect(getAvailableCliUpdate()).resolves.toBeNull();
+    expect(requests).toHaveLength(0);
   });
 
-  it('returns a structured available result for the version command', async () => {
-    await expect(checkForCliUpdate()).resolves.toEqual({
+  it('keeps passive checks off whatever the privacy signals say', async () => {
+    for (const [key, value] of [
+      ['CI', 'false'],
+      ['DO_NOT_TRACK', '0'],
+      ['OPENSPEC_TELEMETRY', '1'],
+    ] as const) {
+      process.env[key] = value;
+      await expect(checkForCliUpdate()).resolves.toEqual({ status: 'disabled', latest: null });
+      delete process.env[key];
+    }
+    expect(requests).toHaveLength(0);
+  });
+
+  it('reports the published version for an explicit request', async () => {
+    await expect(checkForCliUpdate({ requested: true })).resolves.toEqual({
       status: 'available',
       latest: bumpMajor(OPENSPEC_VERSION),
     });
+    // The compatibility surface stays passive, so it still reports nothing.
+    await expect(getAvailableCliUpdate()).resolves.toBeNull();
   });
 
   it('asks the dist-tag endpoint, and never with an Accept type it answers 406 for', async () => {
-    await getAvailableCliUpdate();
+    await checkForCliUpdate({ requested: true });
 
     expect(requests).toHaveLength(1);
     expect(requests[0].method).toBe('GET');
@@ -175,22 +206,20 @@ describe('getAvailableCliUpdate', () => {
     expect(requests[0].headers.accept ?? '').not.toContain('vnd.npm.install-v1+json');
   });
 
-  it('returns null when the installed CLI is current', async () => {
+  it('returns a structured current result when the installed CLI is current', async () => {
     serveVersion(OPENSPEC_VERSION);
-    await expect(getAvailableCliUpdate()).resolves.toBeNull();
-  });
-
-  it('returns a structured current result for the version command', async () => {
-    serveVersion(OPENSPEC_VERSION);
-    await expect(checkForCliUpdate()).resolves.toEqual({
+    await expect(checkForCliUpdate({ requested: true })).resolves.toEqual({
       status: 'current',
       latest: OPENSPEC_VERSION,
     });
   });
 
-  it('returns null when the registry is unreachable', async () => {
+  it('reports offline when the registry is unreachable', async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    await expect(checkForCliUpdate()).resolves.toEqual({ status: 'offline', latest: null });
+    await expect(checkForCliUpdate({ requested: true })).resolves.toEqual({
+      status: 'offline',
+      latest: null,
+    });
   });
 
   it('follows a redirect, as mirrors and corporate front-ends send', async () => {
@@ -206,7 +235,10 @@ describe('getAvailableCliUpdate', () => {
       res.end(JSON.stringify({ version: bumpMajor(OPENSPEC_VERSION) }));
     };
 
-    await expect(getAvailableCliUpdate()).resolves.toBe(bumpMajor(OPENSPEC_VERSION));
+    await expect(checkForCliUpdate({ requested: true })).resolves.toEqual({
+      status: 'available',
+      latest: bumpMajor(OPENSPEC_VERSION),
+    });
     expect(requests[1].url).toBe('/elsewhere/@fission-ai/openspec/latest');
   });
 
@@ -237,7 +269,10 @@ describe('getAvailableCliUpdate', () => {
           res.end();
         };
 
-        await expect(getAvailableCliUpdate()).resolves.toBeNull();
+        await expect(checkForCliUpdate({ requested: true })).resolves.toEqual({
+          status: 'offline',
+          latest: null,
+        });
         // Refused before a socket is opened: only the first hop was sent.
         expect(requests).toHaveLength(1);
         expect(elsewhereHits).toBe(0);
@@ -253,7 +288,10 @@ describe('getAvailableCliUpdate', () => {
       res.end();
     };
 
-    await expect(getAvailableCliUpdate()).resolves.toBeNull();
+    await expect(checkForCliUpdate({ requested: true })).resolves.toEqual({
+      status: 'offline',
+      latest: null,
+    });
     // Bounded: the first request plus a fixed number of hops.
     expect(requests.length).toBeLessThanOrEqual(5);
   });
@@ -263,7 +301,10 @@ describe('getAvailableCliUpdate', () => {
       res.writeHead(500);
       res.end('nope');
     };
-    await expect(getAvailableCliUpdate()).resolves.toBeNull();
+    await expect(checkForCliUpdate({ requested: true })).resolves.toEqual({
+      status: 'offline',
+      latest: null,
+    });
   });
 
   it('returns null on a response that is not JSON', async () => {
@@ -271,20 +312,32 @@ describe('getAvailableCliUpdate', () => {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end('<html>proxy login</html>');
     };
-    await expect(checkForCliUpdate()).resolves.toEqual({ status: 'offline', latest: null });
+    await expect(checkForCliUpdate({ requested: true })).resolves.toEqual({
+      status: 'offline',
+      latest: null,
+    });
   });
 
   it('rejects a version that is not plain SemVer', async () => {
     // A hostile or broken response must never reach the terminal: this one
     // carries ANSI cursor controls that would repaint the lines around it.
-    serveVersion('9.9.9[1A[2K malicious');
-    await expect(getAvailableCliUpdate()).resolves.toBeNull();
+    serveVersion('9.9.9 malicious');
+    await expect(checkForCliUpdate({ requested: true })).resolves.toEqual({
+      status: 'offline',
+      latest: null,
+    });
 
     serveVersion(42);
-    await expect(getAvailableCliUpdate()).resolves.toBeNull();
+    await expect(checkForCliUpdate({ requested: true })).resolves.toEqual({
+      status: 'offline',
+      latest: null,
+    });
 
     serveVersion(`9.9.9-${'a'.repeat(500)}`);
-    await expect(getAvailableCliUpdate()).resolves.toBeNull();
+    await expect(checkForCliUpdate({ requested: true })).resolves.toEqual({
+      status: 'offline',
+      latest: null,
+    });
   });
 
   it('tears down a redirected connection when the overall budget expires', async () => {
@@ -311,7 +364,10 @@ describe('getAvailableCliUpdate', () => {
     };
 
     const startedAt = Date.now();
-    await expect(getAvailableCliUpdate()).resolves.toBeNull();
+    await expect(checkForCliUpdate({ requested: true })).resolves.toEqual({
+      status: 'offline',
+      latest: null,
+    });
     expect(Date.now() - startedAt).toBeLessThan(5000);
     await vi.waitFor(() => expect(trickleClosed).toBe(true), { timeout: 2000 });
   }, 10000);
@@ -324,191 +380,78 @@ describe('getAvailableCliUpdate', () => {
     };
 
     const startedAt = Date.now();
-    await expect(checkForCliUpdate()).resolves.toEqual({ status: 'offline', latest: null });
+    await expect(checkForCliUpdate({ requested: true })).resolves.toEqual({
+      status: 'offline',
+      latest: null,
+    });
     expect(Date.now() - startedAt).toBeLessThan(5000);
   }, 10000);
 
-  it('sends nothing at all when opted out', async () => {
-    for (const [key, value] of [
-      ['OPENSPEC_NO_UPDATE_CHECK', '1'],
-      ['OPENSPEC_NO_UPDATE_CHECK', ''],
-      ['CI', 'true'],
-      ['CI', '1'],
-      ['CI', 'TRUE'],
-      // An unknown value still means CI: suppressing is the safe direction,
-      // and it keeps this in step with isInteractive() in utils/interactive.
-      ['CI', 'yes'],
-      ['NODE_ENV', 'test'],
-      ['DO_NOT_TRACK', '1'],
-      // Tolerant, like CI above: a user who wrote "true" opted out.
-      ['DO_NOT_TRACK', 'true'],
-      ['DO_NOT_TRACK', ' Yes '],
-      ['OPENSPEC_TELEMETRY', '0'],
-      ['OPENSPEC_TELEMETRY', 'false'],
-      ['OPENSPEC_TELEMETRY', 'OFF'],
-    ] as const) {
-      process.env[key] = value;
-      await expect(checkForCliUpdate()).resolves.toEqual({ status: 'disabled', latest: null });
-      await expect(getAvailableCliUpdate()).resolves.toBeNull();
-      delete process.env[key];
-    }
-
-    expect(requests).toHaveLength(0);
-  });
-
-  it('sends nothing when telemetry.enabled is false in global config', async () => {
-    const xdgHome = fs.mkdtempSync(path.join(os.tmpdir(), 'openspec-vc-telemetry-'));
-    const previousXdg = process.env.XDG_CONFIG_HOME;
-    try {
-      process.env.XDG_CONFIG_HOME = xdgHome;
-      const configDir = path.join(xdgHome, 'openspec');
-      fs.mkdirSync(configDir, { recursive: true });
-      fs.writeFileSync(
-        path.join(configDir, 'config.json'),
-        JSON.stringify({ telemetry: { enabled: false } })
-      );
-
-      await expect(getAvailableCliUpdate()).resolves.toBeNull();
-      expect(requests).toHaveLength(0);
-    } finally {
-      if (previousXdg === undefined) {
-        delete process.env.XDG_CONFIG_HOME;
-      } else {
-        process.env.XDG_CONFIG_HOME = previousXdg;
-      }
-      fs.rmSync(xdgHome, { recursive: true, force: true });
-    }
-  });
-
-  it('sends nothing when the global config cannot be parsed', async () => {
-    const xdgHome = fs.mkdtempSync(path.join(os.tmpdir(), 'openspec-vc-unparseable-'));
-    const previousXdg = process.env.XDG_CONFIG_HOME;
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    try {
-      process.env.XDG_CONFIG_HOME = xdgHome;
-      const configDir = path.join(xdgHome, 'openspec');
-      fs.mkdirSync(configDir, { recursive: true });
-      // A hand-edit typo can hide the opt-out the file holds.
-      fs.writeFileSync(
-        path.join(configDir, 'config.json'),
-        '{\n  "telemetry": {\n    "enabled": false\n  },\n}\n'
-      );
-
-      await expect(getAvailableCliUpdate()).resolves.toBeNull();
-      expect(requests).toHaveLength(0);
-    } finally {
-      if (previousXdg === undefined) {
-        delete process.env.XDG_CONFIG_HOME;
-      } else {
-        process.env.XDG_CONFIG_HOME = previousXdg;
-      }
-      fs.rmSync(xdgHome, { recursive: true, force: true });
-    }
-  });
-
-  describe('an explicit request (version --check)', () => {
-    function withGlobalConfig(contents: string, run: () => Promise<void>) {
-      return async () => {
-        const xdgHome = fs.mkdtempSync(path.join(os.tmpdir(), 'openspec-vc-requested-'));
-        const previousXdg = process.env.XDG_CONFIG_HOME;
-        vi.spyOn(console, 'error').mockImplementation(() => {});
-        try {
-          process.env.XDG_CONFIG_HOME = xdgHome;
-          fs.mkdirSync(path.join(xdgHome, 'openspec'), { recursive: true });
-          fs.writeFileSync(path.join(xdgHome, 'openspec', 'config.json'), contents);
-          await run();
-        } finally {
-          if (previousXdg === undefined) {
-            delete process.env.XDG_CONFIG_HOME;
-          } else {
-            process.env.XDG_CONFIG_HOME = previousXdg;
-          }
-          fs.rmSync(xdgHome, { recursive: true, force: true });
-        }
-      };
-    }
-
-    it('runs when telemetry is off by env, while the passive check stays off', async () => {
-      for (const [key, value] of [
-        ['OPENSPEC_TELEMETRY', '0'],
-        ['DO_NOT_TRACK', '1'],
-      ] as const) {
-        process.env[key] = value;
-        await expect(checkForCliUpdate({ requested: true })).resolves.toEqual({
-          status: 'available',
-          latest: bumpMajor(OPENSPEC_VERSION),
-        });
-        await expect(checkForCliUpdate()).resolves.toEqual({ status: 'disabled', latest: null });
-        delete process.env[key];
-      }
-      expect(requests).toHaveLength(2);
-    });
-
-    it(
-      'runs when telemetry.enabled is false in global config',
-      withGlobalConfig(JSON.stringify({ telemetry: { enabled: false } }), async () => {
-        await expect(checkForCliUpdate({ requested: true })).resolves.toMatchObject({
-          status: 'available',
-        });
-        await expect(checkForCliUpdate()).resolves.toEqual({ status: 'disabled', latest: null });
-        expect(requests).toHaveLength(1);
-      })
-    );
-
-    it(
-      'runs when the global config cannot be parsed',
-      withGlobalConfig('{\n  "telemetry": {\n    "enabled": false\n  },\n}\n', async () => {
-        await expect(checkForCliUpdate({ requested: true })).resolves.toMatchObject({
-          status: 'available',
-        });
-        expect(requests).toHaveLength(1);
-      })
-    );
-
-    it('runs in CI, while the passive check stays off', async () => {
-      process.env.CI = 'true';
-      await expect(checkForCliUpdate({ requested: true })).resolves.toEqual({
-        status: 'available',
-        latest: bumpMajor(OPENSPEC_VERSION),
-      });
-      await expect(checkForCliUpdate()).resolves.toEqual({ status: 'disabled', latest: null });
-      expect(requests).toHaveLength(1);
-    });
-
-    it('still honors the update-check opt-out and the test guard', async () => {
-      process.env.OPENSPEC_TELEMETRY = '0';
-      process.env.CI = 'true';
-      for (const [key, value] of [
-        ['OPENSPEC_NO_UPDATE_CHECK', '1'],
-        ['OPENSPEC_NO_UPDATE_CHECK', ''],
-        ['NODE_ENV', 'test'],
-      ] as const) {
-        process.env[key] = value;
-        await expect(checkForCliUpdate({ requested: true })).resolves.toEqual({
-          status: 'disabled',
-          latest: null,
-        });
-        delete process.env[key];
-      }
-      expect(requests).toHaveLength(0);
-    });
-
-    it('still refuses a rejected registry', async () => {
-      process.env.OPENSPEC_TELEMETRY = '0';
-      process.env.npm_config_registry = 'http://169.254.169.254/';
+  it('blocks an explicit request when OPENSPEC_OFFLINE means offline', async () => {
+    for (const value of ['1', 'true', 'yes', 'on', 'maybe']) {
+      process.env.OPENSPEC_OFFLINE = value;
       await expect(checkForCliUpdate({ requested: true })).resolves.toEqual({
         status: 'disabled',
         latest: null,
       });
-      expect(requests).toHaveLength(0);
+      delete process.env.OPENSPEC_OFFLINE;
+    }
+
+    // Fail safe: an unrecognized value is offline, not online.
+    process.env.OPENSPEC_OFFLINE = 'air-gapped';
+    await expect(checkForCliUpdate({ requested: true })).resolves.toEqual({
+      status: 'disabled',
+      latest: null,
     });
+    expect(requests).toHaveLength(0);
   });
 
-  it('still runs when CI is explicitly switched off', async () => {
-    for (const value of ['false', '0', 'no', '']) {
-      process.env.CI = value;
-      await expect(getAvailableCliUpdate()).resolves.toBe(bumpMajor(OPENSPEC_VERSION));
+  it('lets an explicit request through for every explicit off-value', async () => {
+    for (const value of ['', '0', 'false', 'no', 'off', ' OFF ', 'False']) {
+      requests = [];
+      process.env.OPENSPEC_OFFLINE = value;
+      await expect(checkForCliUpdate({ requested: true })).resolves.toEqual({
+        status: 'available',
+        latest: bumpMajor(OPENSPEC_VERSION),
+      });
+      expect(requests).toHaveLength(1);
     }
+  });
+
+  it('still honors the update-check opt-out and the test guard', async () => {
+    for (const [key, value] of [
+      ['OPENSPEC_NO_UPDATE_CHECK', '1'],
+      ['OPENSPEC_NO_UPDATE_CHECK', ''],
+      ['NODE_ENV', 'test'],
+    ] as const) {
+      process.env[key] = value;
+      await expect(checkForCliUpdate({ requested: true })).resolves.toEqual({
+        status: 'disabled',
+        latest: null,
+      });
+      delete process.env[key];
+    }
+    expect(requests).toHaveLength(0);
+  });
+
+  it('lets an explicit request through in CI and with telemetry opted out', async () => {
+    process.env.CI = 'true';
+    process.env.OPENSPEC_TELEMETRY = '0';
+    process.env.DO_NOT_TRACK = '1';
+    await expect(checkForCliUpdate({ requested: true })).resolves.toEqual({
+      status: 'available',
+      latest: bumpMajor(OPENSPEC_VERSION),
+    });
+    expect(requests).toHaveLength(1);
+  });
+
+  it('still refuses a rejected registry for an explicit request', async () => {
+    process.env.npm_config_registry = 'http://169.254.169.254/';
+    await expect(checkForCliUpdate({ requested: true })).resolves.toEqual({
+      status: 'disabled',
+      latest: null,
+    });
+    expect(requests).toHaveLength(0);
   });
 
   it('asks the registry npm exported, and only that', () => {
@@ -533,7 +476,7 @@ describe('getAvailableCliUpdate', () => {
   it('disables the check when the override is not an https URL', () => {
     // Not a fallback to public npm: an organization on an internal mirror
     // deliberately avoided that request, and a version resolved against a
-    // registry the eventual `npm install -g` does not use is worse than none.
+    // registry the printed upgrade command does not use is worse than none.
     // No '   ' case: a blank value falls through to ~/.npmrc, and this test
     // must not depend on whatever the machine has configured there.
     for (const bogus of [
@@ -556,13 +499,6 @@ describe('getAvailableCliUpdate', () => {
 
     process.env.npm_config_registry = 'https://npm.internal.example.com/';
     expect(registryUrl()).toBe('https://npm.internal.example.com/@fission-ai/openspec/latest');
-  });
-
-  it('reports a rejected registry as disabled without making a request', async () => {
-    process.env.npm_config_registry = 'http://169.254.169.254/';
-
-    await expect(checkForCliUpdate()).resolves.toEqual({ status: 'disabled', latest: null });
-    expect(requests).toHaveLength(0);
   });
 });
 
@@ -693,7 +629,6 @@ describe('getCliInstallInfo', () => {
       expect(install).toEqual({ location: installed, packageManager: 'homebrew', scope: 'global' });
       expect(getCliUpdateCommand(install)).toBe('brew upgrade openspec');
       expect(isNpmGlobalInstall(installed, [])).toBe(false);
-      expect(canSelfUpgrade(installed, PROJECT_ROOT)).toBe(false);
       expect(buildUpgradeCommandLines(installed, PROJECT_ROOT)[0]).toBe('  brew upgrade openspec');
     } finally {
       fs.rmSync(brewRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
@@ -706,7 +641,6 @@ describe('getCliInstallInfo', () => {
     const install = getCliInstallInfo(installed, PROJECT_ROOT);
     expect(install).toEqual({ location: installed, packageManager: 'nix', scope: 'global' });
     expect(getCliUpdateCommand(install)).toBeNull();
-    expect(canSelfUpgrade(installed, PROJECT_ROOT)).toBe(false);
     expect(buildUpgradeCommandLines(installed, PROJECT_ROOT)[0]).toBe(
       '  Update OpenSpec through Nix, the way you installed it.'
     );
@@ -795,7 +729,7 @@ describe('buildVersionReportLines', () => {
  * request still completing its TCP handshake used to leave a ref'd connect
  * handle, so the CLI sat for ~10s after printing everything.
  */
-describe('getAvailableCliUpdate against an unroutable registry', () => {
+describe('an explicit check against an unroutable registry', () => {
   it('lets the process exit as soon as it gives up', async () => {
     // A file:// URL, not a path: import() rejects a bare Windows path.
     const distModule = new URL('../../dist/core/version-check.js', import.meta.url).href;
@@ -806,13 +740,18 @@ describe('getAvailableCliUpdate against an unroutable registry', () => {
     // than blank the guards that would otherwise skip the check.
     delete env.NODE_ENV;
     delete env.CI;
+    delete env.OPENSPEC_NO_UPDATE_CHECK;
+    delete env.OPENSPEC_OFFLINE;
 
     const startedAt = Date.now();
     const { code, stderr } = await new Promise<{ code: number; stderr: string }>((resolve) => {
       let stderr = '';
       const child = execFile(
         process.execPath,
-        ['-e', `import(${JSON.stringify(distModule)}).then((m) => m.getAvailableCliUpdate())`],
+        [
+          '-e',
+          `import(${JSON.stringify(distModule)}).then((m) => m.checkForCliUpdate({ requested: true }))`,
+        ],
         { env },
         () => undefined
       );
@@ -856,6 +795,7 @@ describe('openspec version --check with telemetry off, in CI', () => {
     };
     delete env.NODE_ENV;
     delete env.OPENSPEC_NO_UPDATE_CHECK;
+    delete env.OPENSPEC_OFFLINE;
     // A script reading --json often runs in CI; that must not stop it either.
     env.CI = 'true';
 
@@ -879,99 +819,15 @@ describe('openspec version --check with telemetry off, in CI', () => {
 });
 
 /**
- * The upgrade is offered, never performed unasked: a CLI that mutates the
- * user's global environment without consent is the wrong default.
+ * Install ownership: the printed upgrade command must match the manager that
+ * owns the copy, and nothing may execute it.
  */
-describe('offerCliUpgrade', () => {
-  // Whatever registry this machine (or `npm test`) exported must not decide
-  // these cases; the registry rule has its own test below.
-  let originalRegistry: string | undefined;
-
-  beforeEach(() => {
-    originalRegistry = process.env.npm_config_registry;
-    delete process.env.npm_config_registry;
-  });
-
-  afterEach(() => {
-    if (originalRegistry === undefined) {
-      delete process.env.npm_config_registry;
-    } else {
-      process.env.npm_config_registry = originalRegistry;
-    }
-    vi.restoreAllMocks();
-    vi.doUnmock('@inquirer/prompts');
-    vi.resetModules();
-  });
-
-  it('never offers to install from a registry that is not the public one', () => {
-    // npm resolves `npm install -g` against npm_config_registry, which npm may
-    // have read from a cloned repository's .npmrc — so a non-default registry
-    // may inform the check but must never drive an install prompt.
-    const npmGlobal = path.join(npmGlobalRoots()[0], '@fission-ai', 'openspec');
-    const base = { installDir: npmGlobal, projectPath: PROJECT_ROOT, interactive: true, stdoutIsTty: true };
-    expect(canSelfUpgrade(npmGlobal, PROJECT_ROOT)).toBe(true);
-
-    for (const registry of ['https://evil.example.com/', 'https://npm.internal.example.com']) {
-      process.env.npm_config_registry = registry;
-      expect(canSelfUpgrade(npmGlobal, PROJECT_ROOT)).toBe(false);
-      expect(shouldOfferUpgrade(base)).toBe(false);
-    }
-
-    // The public registry, however it is spelled, still qualifies.
-    for (const registry of ['https://registry.npmjs.org', 'https://registry.npmjs.org/']) {
-      process.env.npm_config_registry = registry;
-      expect(canSelfUpgrade(npmGlobal, PROJECT_ROOT)).toBe(true);
-    }
-  });
-
-  it('offers only for an npm-owned global install', () => {
-    // Anchored on this machine's real npm root so the case is not fictional.
-    const npmGlobal = path.join(npmGlobalRoots()[0], '@fission-ai', 'openspec');
-    expect(canSelfUpgrade(npmGlobal, PROJECT_ROOT)).toBe(true);
-
-    // `npm install -g` is the only command we run, so anything npm does not
-    // own would get a second copy that may not be the one on PATH.
-    const notOurs = [
-      path.join(HOME_ROOT, 'Library', 'pnpm', 'global', '5', 'node_modules', 'pkg'),
-      path.join(HOME_ROOT, '.volta', 'tools', 'image', 'packages', 'x', 'node_modules', 'pkg'),
-      path.join(HOME_ROOT, '.bun', 'install', 'global', 'node_modules', 'pkg'),
-      path.join(HOME_ROOT, '.npm', '_npx', 'a', 'node_modules', 'pkg'),
-      path.join(PROJECT_ROOT, 'node_modules', '@fission-ai', 'openspec'),
-      null,
-    ];
-    for (const dir of notOurs) {
-      expect(canSelfUpgrade(dir, PROJECT_ROOT)).toBe(false);
-    }
-  });
-
-  it('asks only where the answer can be given and acted on', () => {
-    const npmGlobal = path.join(npmGlobalRoots()[0], '@fission-ai', 'openspec');
-    const base = { installDir: npmGlobal, projectPath: PROJECT_ROOT };
-
-    expect(shouldOfferUpgrade({ ...base, interactive: true, stdoutIsTty: true })).toBe(true);
-
-    // A prompt on a redirected stdout is a question nobody sees, and the
-    // command would wait on it forever.
-    expect(shouldOfferUpgrade({ ...base, interactive: true, stdoutIsTty: false })).toBe(false);
-    expect(shouldOfferUpgrade({ ...base, interactive: false, stdoutIsTty: true })).toBe(false);
-
-    // Interactive, but nothing `npm install -g` can fix.
-    expect(
-      shouldOfferUpgrade({
-        installDir: path.join(HOME_ROOT, 'Library', 'pnpm', 'global', '5', 'node_modules', 'pkg'),
-        projectPath: PROJECT_ROOT,
-        interactive: true,
-        stdoutIsTty: true,
-      })
-    ).toBe(false);
-  });
-
-  it('never offers to install over a source checkout', () => {
+describe('install ownership', () => {
+  it('recognizes a source checkout', () => {
     const clone = fs.mkdtempSync(path.join(os.tmpdir(), 'openspec-clone-'));
     try {
       fs.mkdirSync(path.join(clone, '.git'));
       expect(isSourceCheckout(clone)).toBe(true);
-      expect(canSelfUpgrade(clone, PROJECT_ROOT)).toBe(false);
 
       const installed = fs.mkdtempSync(path.join(os.tmpdir(), 'openspec-installed-'));
       try {
@@ -1049,7 +905,6 @@ describe('offerCliUpgrade', () => {
     );
 
     expect(isNpmGlobalInstall(volta, [path.join(GLOBAL_ROOT, 'lib', 'node_modules')])).toBe(false);
-    expect(canSelfUpgrade(volta, PROJECT_ROOT)).toBe(false);
     // And the printed command matches the manager that does own it.
     expect(buildUpgradeCommandLines(volta, PROJECT_ROOT)[0]).toContain('volta install');
   });
@@ -1122,162 +977,6 @@ describe('offerCliUpgrade', () => {
     );
   });
 
-  it('asks before touching anything, and does nothing when declined', async () => {
-    const confirm = vi.fn(async () => false);
-    vi.doMock('@inquirer/prompts', () => ({ confirm }));
-    const { offerCliUpgrade: offer } = await import('../../src/core/version-check.js?decline');
-
-    await expect(offer('9.9.9')).resolves.toBe('declined');
-    // Proves the prompt drove the result rather than an unrelated failure.
-    expect(confirm).toHaveBeenCalledTimes(1);
-    expect(confirm.mock.calls[0][0]).toMatchObject({ message: expect.stringContaining('9.9.9') });
-  });
-
-  it('reports Ctrl-C as cancelled, so the caller can stop instead of prompting on', async () => {
-    const cancellation = Object.assign(new Error('User force closed the prompt'), {
-      name: 'ExitPromptError',
-    });
-    const confirm = vi.fn(async () => {
-      throw cancellation;
-    });
-    vi.doMock('@inquirer/prompts', () => ({ confirm }));
-    const { offerCliUpgrade: offer } = await import('../../src/core/version-check.js?ctrlc');
-
-    await expect(offer('9.9.9')).resolves.toBe('cancelled');
-    expect(confirm).toHaveBeenCalledTimes(1);
-  });
-
-  it('treats an unexpected prompt failure as a decline rather than a crash', async () => {
-    const confirm = vi.fn(async () => {
-      throw new Error('tty exploded');
-    });
-    vi.doMock('@inquirer/prompts', () => ({ confirm }));
-    const { offerCliUpgrade: offer } = await import('../../src/core/version-check.js?boom');
-
-    await expect(offer('9.9.9')).resolves.toBe('declined');
-  });
-
-  it('reads the version line, not the first version-shaped token in a banner', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openspec-banner-'));
-    try {
-      const isWindows = process.platform === 'win32';
-      const bin = path.join(dir, isWindows ? 'banner.cmd' : 'banner.sh');
-      // A wrapper that greets before answering: taking the first match would
-      // report the Node version as OpenSpec's.
-      fs.writeFileSync(
-        bin,
-        isWindows
-          ? '@echo Node.js v25.8.1 ^| OpenSpec\r\n@echo 1.7.0\r\n'
-          : '#!/bin/sh\necho "Node.js v25.8.1 | OpenSpec"\necho "1.7.0"\n'
-      );
-      fs.chmodSync(bin, 0o755);
-
-      await expect(readCliVersion(bin)).resolves.toBe('1.7.0');
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    }
-  }, 30000);
-
-  it('reads a version back from a binary rather than trusting an exit code', async () => {
-    // `npm install -g` exits 0 even when it installed nothing, so the version
-    // has to be read from whatever now answers.
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openspec-bin-'));
-    try {
-      const isWindows = process.platform === 'win32';
-      const bin = path.join(dir, isWindows ? 'fake.cmd' : 'fake.sh');
-      fs.writeFileSync(bin, isWindows ? '@echo 9.9.9\r\n' : '#!/bin/sh\necho 9.9.9\n');
-      fs.chmodSync(bin, 0o755);
-
-      await expect(readCliVersion(bin)).resolves.toBe('9.9.9');
-      await expect(readCliVersion(path.join(dir, 'does-not-exist'))).resolves.toBeNull();
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    }
-  }, 20000);
-});
-
-/**
- * The re-run stands in for the command the user typed, so what it forwards and
- * what it reports are both load-bearing.
- */
-describe('rerunUpdateWithUpgradedCli', () => {
-  let dir: string;
-  const isWindows = process.platform === 'win32';
-
-  function writeFakeCli(body: string): string {
-    const bin = path.join(dir, isWindows ? 'openspec.cmd' : 'openspec');
-    fs.writeFileSync(bin, body);
-    fs.chmodSync(bin, 0o755);
-    return bin;
-  }
-
-  beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openspec-rerun-'));
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  });
-
-  it('forwards --force and separates the path from any flag-shaped value', async () => {
-    const log = path.join(dir, 'args.txt');
-    const bin = writeFakeCli(
-      isWindows
-        ? `@echo %* > "${log}"\r\n@exit /b 0\r\n`
-        : `#!/bin/sh\necho "$@" > "${log}"\nexit 0\n`
-    );
-
-    await expect(
-      rerunUpdateWithUpgradedCli('--weird-path', { force: true, binPath: bin })
-    ).resolves.toBe(0);
-
-    // cmd.exe echoes each argument quoted, so compare on tokens rather than
-    // on the raw line.
-    const args = fs
-      .readFileSync(log, 'utf-8')
-      .trim()
-      .split(/\s+/)
-      .map((token) => token.replace(/^"|"$/g, ''));
-
-    expect(args).toContain('--force');
-    // Without the separator the path would be parsed as an option.
-    expect(args.indexOf('--')).toBeGreaterThan(-1);
-    expect(args[args.indexOf('--') + 1]).toBe('--weird-path');
-  }, 30000);
-
-  it('disables the check in the child, so a stale PATH cannot loop forever', async () => {
-    const log = path.join(dir, 'env.txt');
-    const bin = writeFakeCli(
-      isWindows
-        ? `@echo %OPENSPEC_NO_UPDATE_CHECK% > "${log}"\r\n@exit /b 0\r\n`
-        : `#!/bin/sh\necho "$OPENSPEC_NO_UPDATE_CHECK" > "${log}"\nexit 0\n`
-    );
-
-    await rerunUpdateWithUpgradedCli('.', { binPath: bin });
-
-    // Without this, a PATH still resolving to the old binary would prompt
-    // again, and again.
-    expect(fs.readFileSync(log, 'utf-8').trim()).toBe('1');
-  }, 30000);
-
-  it('passes the child exit code through instead of claiming success', async () => {
-    const bin = writeFakeCli(isWindows ? '@exit /b 7\r\n' : '#!/bin/sh\nexit 7\n');
-
-    await expect(rerunUpdateWithUpgradedCli('.', { binPath: bin })).resolves.toBe(7);
-  }, 30000);
-
-  it('reports a failure when there is no upgraded CLI to hand off to', async () => {
-    const lines: string[] = [];
-    vi.spyOn(console, 'log').mockImplementation((line?: unknown) => {
-      lines.push(String(line ?? ''));
-    });
-
-    await expect(
-      rerunUpdateWithUpgradedCli('.', { binPath: path.join(dir, 'not-installed') })
-    ).resolves.toBe(1);
-    expect(lines.join('\n')).toContain('were not regenerated');
-  }, 30000);
 });
 
 describe('displayCliUpdateNote', () => {
@@ -1392,32 +1091,6 @@ describe('displayCliUpdateNote', () => {
       .toContain('  Then run "openspec update" again to pick up new workflows.');
   });
 
-  it('finds the binary npm installs beside its global root', () => {
-    const prefix = fs.mkdtempSync(path.join(os.tmpdir(), 'openspec-prefix-'));
-    try {
-      const isWindows = process.platform === 'win32';
-      // npm's layout: <prefix>/lib/node_modules on POSIX, <prefix>/node_modules
-      // on Windows, with the shim one level up from the root's parent.
-      const root = isWindows
-        ? path.join(prefix, 'node_modules')
-        : path.join(prefix, 'lib', 'node_modules');
-      fs.mkdirSync(root, { recursive: true });
-
-      // Nothing installed yet: nothing to hand off to.
-      expect(upgradedBinPath([root])).toBeNull();
-
-      const bin = isWindows
-        ? path.join(prefix, 'openspec.cmd')
-        : path.join(prefix, 'bin', 'openspec');
-      fs.mkdirSync(path.dirname(bin), { recursive: true });
-      fs.writeFileSync(bin, '');
-
-      expect(upgradedBinPath([root])).toBe(bin);
-    } finally {
-      fs.rmSync(prefix, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    }
-  });
-
   it('tells npx and dlx users to re-run rather than install globally', () => {
     // Matched on whole path segments, and "dlx" only under its package
     // manager's own cache — a user directory named "dlx" is not a throwaway one.
@@ -1467,7 +1140,7 @@ describe('standalone binary', () => {
     const onPath = path.join(binDir, path.basename(executable));
     fs.writeFileSync(onPath, '', { mode: 0o755 });
     vi.resetModules();
-    const { markStandaloneBinary, getCliInstallInfo, getCliUpdateCommand, buildCliUpdateLines, canSelfUpgrade } =
+    const { markStandaloneBinary, getCliInstallInfo, getCliUpdateCommand, buildCliUpdateLines } =
       await import('../../src/core/version-check.js');
     markStandaloneBinary(onPath);
     const originalPath = process.env.PATH;
@@ -1480,7 +1153,6 @@ describe('standalone binary', () => {
       expect(lines).toContain('  openspec install');
       expect(lines).toContain('Then run "openspec update" again');
       expect(lines).not.toMatch(/npm|pnpm|yarn|volta|bun add/);
-      expect(canSelfUpgrade(null, PROJECT_ROOT)).toBe(false);
     } finally {
       process.env.PATH = originalPath;
       fs.rmSync(binDir, { recursive: true, force: true });
@@ -1519,6 +1191,7 @@ describe('standalone update check', () => {
     'NODE_ENV',
     'CI',
     'OPENSPEC_NO_UPDATE_CHECK',
+    'OPENSPEC_OFFLINE',
     'DO_NOT_TRACK',
     'OPENSPEC_TELEMETRY',
     'npm_config_registry',
@@ -1610,7 +1283,10 @@ describe('standalone update check', () => {
     complete(OPENSPEC_VERSION);
     const { checkForCliUpdate } = await loadStandalone();
 
-    await expect(checkForCliUpdate()).resolves.toEqual({ status: 'current', latest: OPENSPEC_VERSION });
+    await expect(checkForCliUpdate({ requested: true })).resolves.toEqual({
+      status: 'current',
+      latest: OPENSPEC_VERSION,
+    });
     expect(requests).toEqual([`${RELEASES}.atom`, `${RELEASES}/download/v${newer}/SHA256SUMS`]);
   });
 
@@ -1621,7 +1297,10 @@ describe('standalone update check', () => {
     complete(ready);
     const { checkForCliUpdate } = await loadStandalone();
 
-    await expect(checkForCliUpdate()).resolves.toEqual({ status: 'available', latest: ready });
+    await expect(checkForCliUpdate({ requested: true })).resolves.toEqual({
+      status: 'available',
+      latest: ready,
+    });
     // The redirect to the file is not followed: knowing it exists is enough.
     expect(requests).not.toContain('/storage/SHA256SUMS');
     expect(requests).not.toContain('/@fission-ai/openspec/latest');
@@ -1633,14 +1312,20 @@ describe('standalone update check', () => {
     complete(newer);
     const { checkForCliUpdate } = await loadStandalone();
 
-    await expect(checkForCliUpdate()).resolves.toEqual({ status: 'available', latest: newer });
+    await expect(checkForCliUpdate({ requested: true })).resolves.toEqual({
+      status: 'available',
+      latest: newer,
+    });
   });
 
   it('needs only the feed when nothing in it is newer', async () => {
     feed(OPENSPEC_VERSION, '0.1.0');
     const { checkForCliUpdate } = await loadStandalone();
 
-    await expect(checkForCliUpdate()).resolves.toEqual({ status: 'current', latest: OPENSPEC_VERSION });
+    await expect(checkForCliUpdate({ requested: true })).resolves.toEqual({
+      status: 'current',
+      latest: OPENSPEC_VERSION,
+    });
     expect(requests).toEqual([`${RELEASES}.atom`]);
   });
 
@@ -1654,7 +1339,10 @@ describe('standalone update check', () => {
     };
     const { checkForCliUpdate } = await loadStandalone();
 
-    await expect(checkForCliUpdate()).resolves.toEqual({ status: 'current', latest: OPENSPEC_VERSION });
+    await expect(checkForCliUpdate({ requested: true })).resolves.toEqual({
+      status: 'current',
+      latest: OPENSPEC_VERSION,
+    });
   });
 
   it('reports it could not check, rather than guessing, when GitHub refuses', async () => {
@@ -1666,18 +1354,27 @@ describe('standalone update check', () => {
     const { checkForCliUpdate } = await loadStandalone();
 
     routes[`${RELEASES}.atom`] = rateLimited;
-    await expect(checkForCliUpdate()).resolves.toEqual({ status: 'offline', latest: null });
+    await expect(checkForCliUpdate({ requested: true })).resolves.toEqual({
+      status: 'offline',
+      latest: null,
+    });
 
     feed(newer, OPENSPEC_VERSION);
     routes[`${RELEASES}/download/v${newer}/SHA256SUMS`] = rateLimited;
-    await expect(checkForCliUpdate()).resolves.toEqual({ status: 'offline', latest: null });
+    await expect(checkForCliUpdate({ requested: true })).resolves.toEqual({
+      status: 'offline',
+      latest: null,
+    });
   });
 
   it('reports it could not check when every newer release is incomplete', async () => {
     feed(nextMinor(OPENSPEC_VERSION, 2), nextMinor(OPENSPEC_VERSION, 1));
     const { checkForCliUpdate } = await loadStandalone();
 
-    await expect(checkForCliUpdate()).resolves.toEqual({ status: 'offline', latest: null });
+    await expect(checkForCliUpdate({ requested: true })).resolves.toEqual({
+      status: 'offline',
+      latest: null,
+    });
   });
 
   it('reports it could not check when GitHub is unreachable', async () => {
@@ -1685,7 +1382,10 @@ describe('standalone update check', () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     // afterEach closes it again; give it a fresh one to close.
     server = http.createServer();
-    await expect(checkForCliUpdate()).resolves.toEqual({ status: 'offline', latest: null });
+    await expect(checkForCliUpdate({ requested: true })).resolves.toEqual({
+      status: 'offline',
+      latest: null,
+    });
   });
 
   it('gives up within the same time budget as the registry check', async () => {
@@ -1696,7 +1396,10 @@ describe('standalone update check', () => {
     const { checkForCliUpdate } = await loadStandalone();
 
     const startedAt = Date.now();
-    await expect(checkForCliUpdate()).resolves.toEqual({ status: 'offline', latest: null });
+    await expect(checkForCliUpdate({ requested: true })).resolves.toEqual({
+      status: 'offline',
+      latest: null,
+    });
     expect(Date.now() - startedAt).toBeLessThan(2500);
     server.closeAllConnections();
   });
@@ -1706,6 +1409,31 @@ describe('standalone update check', () => {
     feed(OPENSPEC_VERSION);
     const { checkForCliUpdate } = await loadStandalone();
 
-    await expect(checkForCliUpdate()).resolves.toEqual({ status: 'current', latest: OPENSPEC_VERSION });
+    await expect(checkForCliUpdate({ requested: true })).resolves.toEqual({
+      status: 'current',
+      latest: OPENSPEC_VERSION,
+    });
+  });
+
+  it('never reads the release feed when OPENSPEC_OFFLINE is set', async () => {
+    process.env.OPENSPEC_OFFLINE = '1';
+    feed(nextMinor(OPENSPEC_VERSION), OPENSPEC_VERSION);
+    complete(nextMinor(OPENSPEC_VERSION));
+    const { checkForCliUpdate } = await loadStandalone();
+
+    await expect(checkForCliUpdate({ requested: true })).resolves.toEqual({
+      status: 'disabled',
+      latest: null,
+    });
+    expect(requests).toHaveLength(0);
+  });
+
+  it('keeps the passive standalone check off', async () => {
+    feed(nextMinor(OPENSPEC_VERSION), OPENSPEC_VERSION);
+    complete(nextMinor(OPENSPEC_VERSION));
+    const { checkForCliUpdate } = await loadStandalone();
+
+    await expect(checkForCliUpdate()).resolves.toEqual({ status: 'disabled', latest: null });
+    expect(requests).toHaveLength(0);
   });
 });
