@@ -95,14 +95,14 @@ export function isTelemetryEnabled(): boolean {
     return false;
   }
 
-  // Explicit environment opt-in.
+  // Read the config before the env opt-in: a file that cannot be parsed must
+  // still surface its warning, even when the environment already opted in.
+  // A file that cannot be parsed reads as defaults, which carry no opt-in.
+  const config = getGlobalConfig();
   if (isTelemetryExplicitlyEnabled()) {
     return true;
   }
-
-  // Global config opt-in. A file that cannot be parsed reads as defaults,
-  // which carry no opt-in, so unknown stays off.
-  return getGlobalConfig().telemetry?.enabled === true;
+  return config.telemetry?.enabled === true;
 }
 
 /**

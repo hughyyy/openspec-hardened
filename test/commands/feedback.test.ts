@@ -33,6 +33,9 @@ describe('FeedbackCommand', () => {
 
   /** Runs the command and returns the prefilled issue URL it printed. */
   async function runAndParse(message: string, options?: { body?: string }): Promise<URL> {
+    // Each call gets its own output: tests that parse twice must not read the
+    // first run's URL out of the accumulating spy.
+    consoleLogSpy.mockClear();
     await feedbackCommand.execute(message, options);
 
     const line = consoleLogSpy.mock.calls

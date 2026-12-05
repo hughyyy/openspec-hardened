@@ -505,7 +505,10 @@ describe('version check network gates', () => {
 describe('getCliInstallInfo', () => {
   it('reports known global package managers and their update commands', () => {
     const cases: Array<[string, string]> = [
-      [path.join(npmGlobalRoots()[0], '@fission-ai', 'openspec'), 'npm'],
+      // A name that is not the real linked checkout: `npm link` puts the
+      // working tree at the global root, and its .git makes the path a source
+      // checkout rather than a global install.
+      [path.join(npmGlobalRoots()[0], '@fission-ai', 'openspec-fixture'), 'npm'],
       [path.join(HOME_ROOT, 'Library', 'pnpm', 'global', '5', 'node_modules', 'pkg'), 'pnpm'],
       [path.join(HOME_ROOT, '.bun', 'install', 'global', 'node_modules', 'pkg'), 'bun'],
       [path.join(HOME_ROOT, '.volta', 'tools', 'image', 'packages', 'x', 'pkg'), 'volta'],
