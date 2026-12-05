@@ -21,43 +21,43 @@ importers:
   .:
     dependencies:
       '@inquirer/core':
-        specifier: ^12.0.0
+        specifier: 12.1.1
         version: 12.1.1(@types/node@22.20.7)
       '@inquirer/prompts':
-        specifier: ^8.5.2
+        specifier: 8.5.2
         version: 8.5.2(@types/node@22.20.7)
       brace-expansion:
-        specifier: ^5.0.12
+        specifier: 5.0.13
         version: 5.0.13
       chalk:
-        specifier: ^6.0.1
+        specifier: 6.0.1
         version: 6.0.1
       commander:
-        specifier: ^14.0.0
+        specifier: 14.0.3
         version: 14.0.3
       cross-spawn:
         specifier: 7.1.2
         version: 7.1.2
       diff:
-        specifier: ^9.0.0
+        specifier: 9.0.0
         version: 9.0.0
       ora:
-        specifier: ^9.4.1
+        specifier: 9.4.1
         version: 9.4.1
       picomatch:
-        specifier: ^4.0.4
+        specifier: 4.0.7
         version: 4.0.7
       skills:
         specifier: 1.9.0
         version: 1.9.0
       tinyglobby:
-        specifier: ^0.2.17
+        specifier: 0.2.17
         version: 0.2.17
       yaml:
-        specifier: ^2.8.3
+        specifier: 2.9.1
         version: 2.9.1
       zod:
-        specifier: ^4.4.3
+        specifier: 4.6.7
         version: 4.6.7
     devDependencies:
       '@changesets/changelog-github':
