@@ -33,10 +33,15 @@ performed in this workspace, so the TypeScript test suite was **not executed**.
 | Installer provenance: `main` and `openspec.dev` copies vs repo | Byte-identical; SHA-256 recorded |
 | `sh -n scripts/binary/install.sh` | OK |
 | `node --check` on every edited `.ts` file | OK (syntax only, Node type stripping) |
-| `sh HARDENING/verify-local-install.sh` | `PASS local install`, `PASS URL refused`, `PASS missing directory refused`, `PASS checksum mismatch refused` |
+| `HARDENING/verify/run.sh` — telemetry gate, 14 cases | All PASS (default off, env/config opt-in, DNT/CI precedence) |
+| `HARDENING/verify/run.sh` — installer API + end-to-end, 14 cases | All PASS (bundled script, local assets, URL/file/missing refused, real install) |
+| `HARDENING/verify-local-install.sh` — shell installer, 4 cases | All PASS |
 | Package manifest parses | OK |
 | No `INSTALLER_BASE` / `installerBase` / `checkSource` / raw-main URL left in `src` or `test` | none |
-| Telemetry gate default | `getGlobalConfig().telemetry?.enabled === true`, otherwise false |
+
+`HARDENING/verify/run.sh` runs the real TypeScript modules without installing dependencies, using
+Node's type stripping and a loader that maps `.js` specifiers to `.ts` and stubs `chalk`. It is a
+verification harness, not a replacement for the project's Vitest suite.
 
 Still required before release: `pnpm install --frozen-lockfile && pnpm test && pnpm build`, then the
 offline egress run from `../../../audits/OpenSpec/evidence/offline-run.sh` (with
